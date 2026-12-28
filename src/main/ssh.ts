@@ -6,7 +6,7 @@ import type { Profile, RemoteFile } from '../shared/types'
 import { fileOperations } from './ssh-files'
 import { linuxMonitor } from './ssh-monitor'
 
-interface SshOptions {
+export interface SshOptions {
   dataDir: string
   confirmHost: (fingerprint: string) => Promise<boolean>
   onData: (data: string) => void
@@ -14,6 +14,7 @@ interface SshOptions {
 }
 
 export interface SshSession {
+  database(host: string, port: number): Promise<ClientChannel>
   start(cols: number, rows: number): Promise<void>
   write(text: string): void
   resize(cols: number, rows: number): void
@@ -126,6 +127,16 @@ export async function openSsh(profile: Profile, options: SshOptions): Promise<Ss
 
   return {
     ...fileOperations(client),
+    database(host, port) {
+      return new Promise((resolve, reject) => {
+        if (closed) return reject(Error('SSH 跳板已断开'))
+        client.forwardOut('127.0.0.1', 0, host, port, (error, ch) => {
+          if (error) return reject(error)
+          ch.on('error', () => ch.close())
+          resolve(ch)
+        })
+      })
+    },
     monitor: linuxMonitor(client),
     async start(cols, rows) {
       if (closed) throw new Error('SSH 连接已关闭')

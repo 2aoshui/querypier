@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { connect } from 'node:net'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -58,6 +59,9 @@ export async function fixture(t: TestContext, publicKey?: string) {
   const files = new Map<string, Buffer>()
   const reads: string[] = []
   const dimensions: number[][] = []
+  // Only endpoints explicitly registered by the test can be reached.
+  const databases = new Map<number, number>()
+  const forwards: string[] = []
   const key = publicKey && utils.parseKey(publicKey)
   if (key instanceof Error) throw key
   const host = utils.generateKeyPairSync('ed25519')
@@ -65,7 +69,16 @@ export async function fixture(t: TestContext, publicKey?: string) {
   if (pub instanceof Error) throw pub
   const fingerprint =
     'SHA256:' + createHash('sha256').update(pub.getPublicSSH()).digest('base64').replace(/=+$/, '')
+  const connected = new Set<() => void>()
+  const dropConnections = () => {
+    for (const close of connected) close()
+  }
   const server = new Server({ hostKeys: [host.private] }, (connection) => {
+    const disconnect = () => {
+      connection.end()
+    }
+    connected.add(disconnect)
+    connection.on('close', () => connected.delete(disconnect))
     connection.on('error', () => {}) // The host pin rejection cases close during handshake.
     connection.on('authentication', (ctx) => {
       if (!key && ctx.method === 'password' && ctx.password === 'local-test') return ctx.accept()
@@ -77,6 +90,18 @@ export async function fixture(t: TestContext, publicKey?: string) {
       )
         return ctx.accept()
       ctx.reject()
+    })
+    connection.on('tcpip', (accept, reject, info) => {
+      forwards.push(info.destIP + ':' + info.destPort)
+      const port = databases.get(info.destPort)
+      if (!port || info.destIP !== 'db.invalid') return reject()
+      const ch = accept()
+      const local = connect(port, '127.0.0.1')
+      local.on('error', () => ch.close())
+      ch.on('error', () => local.destroy())
+      local.once('close', () => ch.close())
+      ch.once('close', () => local.destroy())
+      ch.pipe(local).pipe(ch)
     })
     connection.on('session', (accept) => {
       const session = accept()
@@ -123,5 +148,5 @@ export async function fixture(t: TestContext, publicKey?: string) {
     onData: (_text: string) => {},
     onClose: (_reason: string) => {},
   }
-  return { profile, options, dimensions, files, reads, fingerprint }
+  return { profile, options, dimensions, files, reads, fingerprint, databases, forwards, dropConnections }
 }

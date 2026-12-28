@@ -64,6 +64,21 @@ test('editing endpoints or downgrading TLS cannot redirect stored passwords', (t
   assert.equal(store.resolve(other).password, undefined)
 })
 
+test('SSH 跳板与数据库凭据隔离，引用中的跳板不能被删除或改向', (t) => {
+  const { store } = fixture(t)
+  const jump = store.save({ ...draft, kind: 'ssh', port: 22 }, false)
+  const dest = store.save({ ...draft, sshId: jump.id }, true)
+  assert.equal(store.get(dest.id).sshId, jump.id)
+  assert.throws(() => store.resolve({ ...dest, sshId: undefined }), /变更/)
+  assert.throws(() => store.remove(jump.id), /跳板/)
+  assert.throws(() => store.save({ ...jump, host: 'different.test' }, false), /跳板/)
+  assert.throws(() => store.save({ ...draft, sshId: dest.id }, false), /跳板/)
+  assert.throws(() => store.save({ ...jump, sshId: jump.id }, false), /跳板/)
+  store.save({ ...dest, sshId: undefined }, true)
+  assert(!store.get(dest.id).saved)
+  store.remove(jump.id)
+})
+
 test('unknown IDs and sample IDs cannot be modified through profiles', (t) => {
   const { store } = fixture(t)
   assert.throws(() => store.save({ ...draft, id: '../bad' }, false))

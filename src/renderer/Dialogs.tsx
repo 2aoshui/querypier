@@ -15,10 +15,12 @@ import {
   Upload,
   RefreshCw,
   ArrowLeftRight,
+  Route,
+  ShieldCheck,
 } from 'lucide-react'
 import type { DbObject, Kind, Profile, SyncPlan } from '../shared/types'
 import type { ImportData, SyncMode } from '../shared/api'
-import { engines, message, type Notify } from './model'
+import { engines, message, type Notify, type Ensure, gatewayFor } from './model'
 
 export function Engine({ kind, size = 16 }: { kind: Kind; size?: number }) {
   const Icon = { mysql: Database, ssh: Server, redis: Layers, es: Search, sqlite: Database }[kind]
@@ -29,12 +31,14 @@ export function Modal({
   close,
   children,
   small,
+  wide,
   busy,
 }: {
   title: string
   close: () => void
   children: ReactNode
   small?: boolean
+  wide?: boolean
   busy?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -46,7 +50,7 @@ export function Modal({
   return (
     <dialog
       ref={dialog}
-      className={small ? 'small' : ''}
+      className={small ? 'small' : wide ? 'wide' : ''}
       onCancel={(e) => {
         e.preventDefault()
         if (!busy) close()
@@ -68,15 +72,18 @@ function Password({
   onChange,
   saved,
   phrase,
+  gateway,
 }: {
   value?: string
   onChange: (value: string) => void
   saved?: boolean
   phrase?: boolean
+  gateway?: boolean
 }) {
   const [visible, setVisible] = useState(false)
   return (
     <label>
+      {gateway ? 'SSH 跳板' : ''}
       {phrase ? '私钥口令' : '密码'}
       <div className="field">
         <input
@@ -113,20 +120,25 @@ export function blank(kind: Kind): Profile {
 }
 
 export function Connection({
+  profiles,
   initial,
   login,
   close,
   finish,
 }: {
+  profiles: Profile[]
   initial: Profile
   login?: boolean
   close: () => void
-  finish: (p: Profile, connect: boolean, password?: string) => Promise<void>
+  finish: (p: Profile, connect: boolean, password?: string, sshPassword?: string) => Promise<void>
 }) {
   const [p, set] = useState(initial)
   const [remember, rememberSet] = useState(!!initial.saved)
   const [busy, wait] = useState(false)
   const [status, report] = useState({ text: '', error: false })
+  const [sshPassword, setSshPassword] = useState<string>()
+  const gates = profiles.filter((o) => o.kind === 'ssh')
+  const gateway = gatewayFor(p, profiles)
   const key = p.kind === 'ssh' && !!p.keyFile
   const local = p.kind === 'sqlite'
   function edit(fields: Partial<Profile>) {
@@ -146,19 +158,19 @@ export function Connection({
   }
   function submit(test: boolean, connect: boolean) {
     void attempt(async () => {
-      if (login) return finish(initial, true, p.password ?? '')
+      if (login) return finish(initial, true, p.password, sshPassword)
       const value = {
         ...p,
         name:
           p.name.trim() || engines[p.kind].label + ' · ' + (local ? p.database.split(/[\\/]/).pop() : p.host),
       }
       if (test) {
-        await window.pier.test(value)
+        await window.pier.test(value, sshPassword)
         report({ text: '测试成功，可以连接', error: false })
       } else {
         const profile = await window.pier.save(value, remember)
         set(profile)
-        await finish(profile, connect, value.password)
+        await finish(profile, connect, value.password, sshPassword)
       }
     })
   }
@@ -189,6 +201,7 @@ export function Connection({
                   className={kind === p.kind ? 'chosen' : ''}
                   key={kind}
                   onClick={() => {
+                    setSshPassword(undefined)
                     set(blank(kind))
                     report({ text: '', error: false })
                   }}
@@ -315,7 +328,7 @@ export function Connection({
               )}
             </>
           )}
-          {!local && (
+          {!local && !(login && p.saved) && (
             <Password
               value={p.password}
               saved={p.saved && p.password === undefined}
@@ -334,6 +347,50 @@ export function Connection({
                   <input type="checkbox" checked={p.tls} onChange={(e) => edit({ tls: e.target.checked })} />
                   启用 TLS
                 </label>
+              )}
+            </div>
+          )}
+          {!local && p.kind !== 'ssh' && (!login || gateway) && (
+            <div className="tunnel-config">
+              {!login && (
+                <label>
+                  <span>
+                    <Route />
+                    SSH 隧道
+                  </span>
+                  <select
+                    aria-label="SSH 跳板"
+                    value={p.sshId || ''}
+                    onChange={(e) => {
+                      setSshPassword(undefined)
+                      edit({ sshId: e.target.value || undefined })
+                    }}
+                  >
+                    <option value="">直接连接</option>
+                    {gates.map((g) => (
+                      <option value={g.id} key={g.id}>
+                        {g.name} · {g.user}@{g.host}:{g.port}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {gateway ? (
+                <>
+                  <p>
+                    <ShieldCheck />经 {gateway.name} 访问 {p.host}:{p.port}，请填写从跳板可达的数据库地址。
+                  </p>
+                  {!gateway.saved && (
+                    <Password
+                      value={sshPassword}
+                      onChange={setSshPassword}
+                      phrase={!!gateway.keyFile}
+                      gateway
+                    />
+                  )}
+                </>
+              ) : (
+                !gates.length && <p>如需访问内网数据库，请先保存一个 SSH 连接。</p>
               )}
             </div>
           )}
@@ -373,7 +430,7 @@ type ToolProps = {
   close: () => void
   notify: Notify
   refresh: (id: string) => Promise<void>
-  ensure: (p: Profile, pw?: string) => Promise<void>
+  ensure: Ensure
   online: string[]
 }
 export function Transfer({
@@ -396,12 +453,22 @@ export function Transfer({
   const [target, setTarget] = useState(options[0]?.id || '')
   const [mode, setMode] = useState(requested)
   const [preview, plan] = useState<SyncPlan>()
+  const [selection, setSelection] = useState<string[]>()
+  const [filter, search] = useState('')
+  const multi = selection !== undefined
+  function chooseTables(next?: string[]) {
+    clear()
+    setSelection(next)
+  }
+  const filtered = available.filter((t) => t.name.toLowerCase().includes(filter.toLowerCase()))
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
   const [pw, password] = useState('')
   const [file, load] = useState<ImportData>()
   const [confirmed, confirm] = useState(false)
   const dest = options.find((o) => o.id === target)
+  const [jumpPassword, jump] = useState<string>()
+  const gateway = dest && gatewayFor(dest, profiles)
   const importing = mode === 'import'
   function clear() {
     plan(undefined)
@@ -428,9 +495,9 @@ export function Transfer({
         notify('已向 ' + table + ' 导入 ' + count + ' 行')
         return close()
       }
-      if (!dest) return
-      await ensure(dest, pw || undefined)
-      const result = await window.pier.sync(source.id, target, table, mode, preview?.fingerprint)
+      if (!dest || (preview && (!confirmed || !preview.changes))) return
+      await ensure(dest, pw || undefined, jumpPassword)
+      const result = await window.pier.sync(source.id, target, selection ?? table, mode, preview?.fingerprint)
       if (!preview) return plan(result)
       notify('同步完成 · ' + result.summary)
       close()
@@ -438,7 +505,7 @@ export function Transfer({
     })
   }
   return (
-    <Modal title={importing ? '导入数据' : '数据库同步'} close={close} busy={busy}>
+    <Modal wide={multi} title={importing ? '导入数据' : '数据库同步'} close={close} busy={busy}>
       <fieldset disabled={busy}>
         {!importing && (
           <div className="segments">
@@ -447,7 +514,8 @@ export function Transfer({
                 key={k}
                 className={mode === k ? 'chosen' : ''}
                 onClick={() => {
-                  clear()
+                  chooseTables()
+                  search('')
                   setMode(k)
                 }}
               >
@@ -466,20 +534,71 @@ export function Transfer({
           </label>
           <label>
             {importing ? '目标表' : '源表与同名目标表'}
-            <select
-              value={table}
-              onChange={(e) => {
-                clear()
-                select(e.target.value)
-              }}
-            >
-              {!available.length && <option value="">没有可用表</option>}
-              {available.map((t) => (
-                <option key={t.name}>{t.name}</option>
-              ))}
-            </select>
+            <div className="table-pick">
+              {multi ? (
+                <span>
+                  {selection.length} / {available.length} 张表
+                </span>
+              ) : (
+                <select
+                  aria-label={importing ? '目标表' : '源表与同名目标表'}
+                  value={table}
+                  onChange={(e) => {
+                    clear()
+                    select(e.target.value)
+                  }}
+                >
+                  {!available.length && <option value="">没有可用表</option>}
+                  {available.map((t) => (
+                    <option key={t.name}>{t.name}</option>
+                  ))}
+                </select>
+              )}
+              {!importing && !(source.kind === 'mysql' && mode === 'schema') && (
+                <button
+                  type="button"
+                  disabled={!available.length}
+                  onClick={() => {
+                    chooseTables(multi ? undefined : table ? [table] : [])
+                    search('')
+                  }}
+                >
+                  {multi ? '切换单表' : '多选'}
+                </button>
+              )}
+            </div>
           </label>
         </div>
+        {multi && !preview && (
+          <div className="pick-list">
+            <div className="pick-tools">
+              <input placeholder="筛选表名" value={filter} onChange={(e) => search(e.target.value)} />
+              <button
+                onClick={() => chooseTables([...new Set([...selection, ...filtered.map((t) => t.name)])])}
+              >
+                全选匹配
+              </button>
+              <button onClick={() => chooseTables([])}>清空</button>
+            </div>
+            <div className="pick-options">
+              {filtered.map((t) => (
+                <label title={t.name} key={t.name}>
+                  <input
+                    type="checkbox"
+                    checked={selection.includes(t.name)}
+                    onChange={(e) =>
+                      chooseTables(
+                        e.target.checked ? [...selection, t.name] : selection.filter((n) => n !== t.name),
+                      )
+                    }
+                  />
+                  <span>{t.name}</span>
+                </label>
+              ))}
+              {!filtered.length && <p>没有匹配的表</p>}
+            </div>
+          </div>
+        )}
         {importing ? (
           <>
             <button
@@ -536,6 +655,7 @@ export function Transfer({
                 onChange={(e) => {
                   clear()
                   password('')
+                  jump(undefined)
                   setTarget(e.target.value)
                 }}
               >
@@ -553,11 +673,18 @@ export function Transfer({
             {dest && dest.kind !== 'sqlite' && !online.includes(target) && !dest.saved && (
               <Password value={pw} onChange={password} />
             )}
+            {gateway && <p>目标库通过 SSH 跳板「{gateway.name}」连接</p>}
+            {gateway && !gateway.saved && !online.includes(target) && (
+              <Password value={jumpPassword} onChange={jump} phrase={!!gateway.keyFile} gateway />
+            )}
             <p>
               {mode === 'data'
                 ? '按主键比对并写入新增和变更记录，保留目标库独有的记录。'
                 : '补建缺失的表或字段，保留已有定义。MySQL 结构变更会隐式提交。'}
             </p>
+            {multi && (
+              <p className="batch-note">按勾选顺序处理，在目标库中一次提交。任一表写入失败会整批回滚。</p>
+            )}
             {preview && (
               <div className="plan">
                 <b>{preview.summary}</b>
@@ -569,7 +696,7 @@ export function Transfer({
         {(importing ? !!file : !!preview?.changes) && (
           <label className="agree">
             <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
-            确认写入 {importing ? source.name : dest?.name} / {table}
+            确认写入 {importing ? source.name : dest?.name} / {multi ? selection.length + ' 张表' : table}
           </label>
         )}
         {err && <div className="error">{err}</div>}
@@ -586,7 +713,7 @@ export function Transfer({
             className="primary"
             onClick={apply}
             disabled={
-              !table ||
+              (multi ? !selection.length : !table) ||
               (importing ? !file || !confirmed : !dest || (!!preview && (!preview.changes || !confirmed)))
             }
           >

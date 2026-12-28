@@ -208,9 +208,10 @@ export async function makePlan(
   mode: 'schema' | 'data',
   lock: boolean,
   identities: unknown[],
+  catalogs?: { source: Map<string, Table>; target: Map<string, Table> },
 ): Promise<Pending> {
-  const source = (await src.catalog()).find((t) => t.name === name)
-  const target = (await dst.catalog()).find((t) => t.name === name)
+  const source = catalogs ? catalogs.source.get(name) : (await src.catalog()).find((t) => t.name === name)
+  const target = catalogs ? catalogs.target.get(name) : (await dst.catalog()).find((t) => t.name === name)
   if (source?.type !== 'table') throw new Error('请选择存在的源表，视图不支持同步')
   if (target) checkWritable(target)
   const metadata = JSON.stringify([identities, src.kind, mode, source, target])
@@ -218,4 +219,72 @@ export async function makePlan(
     return schemaPlan(dst, source, target, createHash('sha256').update(metadata).digest('hex'))
   checkWritable(target)
   return dataPlan(src, dst, source, target, lock, metadata)
+}
+
+// Only used within syncSql's exclusive sessions and (on apply) destination transaction.
+// Keep the previews, not every table's row buffers. Verify all previews before the first write.
+export async function syncBatch(
+  src: Driver,
+  dst: Driver,
+  tables: string[],
+  mode: 'data' | 'schema',
+  identities: string[],
+  fingerprint?: string,
+): Promise<SyncPlan> {
+  if (
+    !tables.length ||
+    tables.some((t) => typeof t !== 'string' || !t) ||
+    new Set(tables).size !== tables.length
+  )
+    throw Error('请选择至少一张表且不要重复')
+  if (mode === 'schema' && dst.kind === 'mysql') throw Error('MySQL 结构变更会隐式提交，请逐表同步结构')
+  const apply = fingerprint !== undefined
+  const [a, b] = await Promise.all([src.catalog(), dst.catalog()])
+  const catalogs = { source: new Map(a.map((t) => [t.name, t])), target: new Map(b.map((t) => [t.name, t])) }
+  const previews: SyncPlan[] = []
+  async function inspect(table: string, action: (item: Pending) => Promise<void>) {
+    try {
+      await action(await makePlan(src, dst, table, mode, apply, identities, catalogs))
+    } catch (e) {
+      throw Error('表「' + table + '」 · ' + (e instanceof Error ? e.message : String(e)), { cause: e })
+    }
+  }
+  for (const table of tables)
+    await inspect(table, async (item) => {
+      previews.push(item.plan)
+    })
+  const changed = previews.filter((p) => p.changes).length
+  const changes = previews.reduce((n, p) => n + p.changes, 0)
+  const digest = createHash('sha256')
+    .update(JSON.stringify([tables, previews.map((p) => p.fingerprint)]))
+    .digest('hex')
+  const combined: SyncPlan = {
+    fingerprint: digest,
+    changes,
+    summary:
+      tables.length +
+      ' 张表 · ' +
+      changed +
+      ' 张有变更 · ' +
+      changes +
+      (mode === 'data' ? ' 行写入' : ' 项结构变更'),
+    details: previews.flatMap((p, i) => ['【' + tables[i] + '】 ' + p.summary, ...p.details, '']),
+  }
+  if (!apply) return combined
+  if (!fingerprint || digest !== fingerprint) throw Error('同步内容已变化，请重新预览')
+  for (const [i, table] of tables.entries()) {
+    if (!previews[i].changes) continue
+    await inspect(table, async (item) => {
+      if (item.plan.fingerprint !== previews[i].fingerprint) throw Error('同步内容已变化，请重新预览')
+      await item.execute()
+    })
+  }
+  // A later trigger may have changed a row written earlier in the same transaction.
+  if (mode === 'data' && changes) {
+    for (const table of tables)
+      await inspect(table, async (item) => {
+        if (item.plan.changes) throw Error('批量写入后仍有差异，请检查数据变更或关联触发器')
+      })
+  }
+  return combined
 }

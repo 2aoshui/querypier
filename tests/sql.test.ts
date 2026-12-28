@@ -153,3 +153,56 @@ test('数据同步遇到约束冲突回滚，并拒绝同一连接、无主键�
   await apply(src, dst, 'k', 'schema')
   await assert.rejects(syncSql(src, dst, 'k', 'data'), /主键/)
 })
+
+test('批量同步 · 合并预览，逐表复核源和目标，成功后保持幂等', async (t) => {
+  const src = await database(t),
+    dst = await database(t)
+  const tables = ['first', 'second']
+  for (const table of tables) {
+    await src.query('CREATE TABLE ' + table + '(id INTEGER PRIMARY KEY,v TEXT)')
+    await src.query('INSERT INTO ' + table + " VALUES(1,'new')")
+  }
+  await assert.rejects(syncSql(src, dst, [], 'data'), /至少/)
+  await assert.rejects(syncSql(src, dst, ['first', 'first'], 'data'), /重复/)
+  const schema = await syncSql(src, dst, tables, 'schema')
+  assert.equal(schema.changes, 2)
+  assert.deepEqual(await dst.objects(), [])
+  await syncSql(src, dst, tables, 'schema', schema.fingerprint)
+  assert.equal((await dst.objects()).length, 2)
+  const preview = await syncSql(src, dst, tables, 'data')
+  assert.equal(preview.changes, 2)
+  assert(preview.details.some((d) => d.includes('second')))
+  await assert.rejects(syncSql(src, dst, [...tables].reverse(), 'data', preview.fingerprint), /重新预览/)
+  await src.query("UPDATE second SET v='edited'")
+  await assert.rejects(syncSql(src, dst, tables, 'data', preview.fingerprint), /重新预览/)
+  assert.deepEqual((await dst.query('SELECT * FROM first')).rows, [])
+  await dst.query("INSERT INTO first VALUES(2,'local')")
+  const current = await syncSql(src, dst, tables, 'data')
+  await syncSql(src, dst, tables, 'data', current.fingerprint)
+  assert.deepEqual((await dst.query('SELECT * FROM first ORDER BY id')).rows, [
+    [1, 'new'],
+    [2, 'local'],
+  ])
+  assert.deepEqual((await dst.query('SELECT * FROM second')).rows, [[1, 'edited']])
+  assert.equal((await syncSql(src, dst, tables, 'data')).changes, 0)
+})
+test('多表同步 · 后一张表违反约束或触发器修改前表时回滚整批', async (t) => {
+  const src = await database(t),
+    dst = await database(t)
+  const tables = ['stock', 'sale']
+  for (const table of tables) {
+    await src.query('CREATE TABLE ' + table + '(id INTEGER PRIMARY KEY,v INTEGER)')
+    await dst.query('CREATE TABLE ' + table + '(id INTEGER PRIMARY KEY,v INTEGER CHECK(v>0))')
+    await src.query('INSERT INTO ' + table + ' VALUES(1,10)')
+  }
+  await src.query('UPDATE sale SET v=-1')
+  async function verifyRollback(pattern: RegExp) {
+    const plan = await syncSql(src, dst, tables, 'data')
+    await assert.rejects(syncSql(src, dst, tables, 'data', plan.fingerprint), pattern)
+    for (const name of tables) assert.deepEqual((await dst.query('SELECT * FROM ' + name)).rows, [])
+  }
+  await verifyRollback(/sale.*CHECK/)
+  await src.query('UPDATE sale SET v=10')
+  await dst.query('CREATE TRIGGER mutate AFTER INSERT ON sale BEGIN UPDATE stock SET v=2; END')
+  await verifyRollback(/stock.*差异/)
+})

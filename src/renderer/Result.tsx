@@ -16,8 +16,61 @@ import {
   FileSpreadsheet,
   LoaderCircle,
 } from 'lucide-react'
-import type { Grid } from '../shared/types'
+import type { Cell, Grid } from '../shared/types'
 import { message, type Notify } from './model'
+
+const states = new Map([
+  ['已完成', 'ok'],
+  ['已退款', 'refund'],
+  ['待付款', 'pending'],
+  ['配送中', 'going'],
+])
+export function CellDisplay({ value, name }: { value: Cell; name: string }) {
+  if (value === null) return <em>NULL</em>
+  const tone = name === 'status' ? states.get(String(value)) : undefined
+  if (tone) return <span className={'badge ' + tone}>{value}</span>
+  if (typeof value === 'number' && name === 'amount' && Number(value.toFixed(2)) === value)
+    return value.toFixed(2)
+  return String(value)
+}
+export function ExportMenu({ grid, notify, label = '导出' }: { grid: Grid; notify: Notify; label?: string }) {
+  const [menu, setMenu] = useState(false)
+  async function download(format: 'csv' | 'json') {
+    setMenu(false)
+    try {
+      const path = await window.pier.exportRows({ rows: grid.rows, columns: grid.columns }, format)
+      if (path) notify('已导出 ' + grid.rows.length + ' 行至 ' + path)
+    } catch (e) {
+      notify(message(e), true)
+    }
+  }
+  return (
+    <div
+      className="relative"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false)
+      }}
+    >
+      <button disabled={!grid.rows.length} onClick={() => setMenu(!menu)}>
+        <Download />
+        {label}
+        <ChevronDown size={13} />
+      </button>
+      {menu && (
+        <div className="popup right">
+          <button onClick={() => download('csv')}>
+            <FileSpreadsheet />
+            导出 CSV
+          </button>
+          <button onClick={() => download('json')}>
+            <FileJson />
+            导出 JSON
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
 
 export function Result({
   result,
@@ -36,7 +89,6 @@ export function Result({
   const [sort, setSort] = useState<{ index: number; up: boolean }>()
   const [page, setPage] = useState(0)
   const [size, setSize] = useState(50)
-  const [menu, setMenu] = useState(false)
   const matches = useMemo(() => {
     let rows = result?.rows || []
     if (search)
@@ -64,16 +116,6 @@ export function Result({
     try {
       await navigator.clipboard.writeText(text)
       notify('已复制到剪贴板')
-    } catch (e) {
-      notify(message(e), true)
-    }
-  }
-  async function download(format: 'csv' | 'json') {
-    setMenu(false)
-    if (!result) return
-    try {
-      const path = await window.pier.exportRows({ ...result, rows: matches }, format)
-      if (path) notify('已导出 ' + matches.length + ' 行至 ' + path)
     } catch (e) {
       notify(message(e), true)
     }
@@ -113,30 +155,7 @@ export function Result({
             >
               <Copy />
             </button>
-            <div
-              className="relative"
-              onBlur={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false)
-              }}
-            >
-              <button disabled={!matches.length} onClick={() => setMenu(!menu)}>
-                <Download />
-                导出
-                <ChevronDown size={13} />
-              </button>
-              {menu && (
-                <div className="popup right">
-                  <button onClick={() => download('csv')}>
-                    <FileSpreadsheet />
-                    导出 CSV
-                  </button>
-                  <button onClick={() => download('json')}>
-                    <FileJson />
-                    导出 JSON
-                  </button>
-                </div>
-              )}
-            </div>
+            <ExportMenu grid={{ ...result, rows: matches }} notify={notify} />
           </>
         )}
       </div>
@@ -190,28 +209,9 @@ export function Result({
                     <td className="ordinal">{start + i + 1}</td>
                     {row.map((cell, j) => {
                       const str = String(cell)
-                      const tone =
-                        result.columns[j] === 'status'
-                          ? (
-                              {
-                                已完成: 'ok',
-                                已退款: 'refund',
-                                待付款: 'pending',
-                                配送中: 'going',
-                              } as Record<string, string>
-                            )[str]
-                          : null
                       return (
                         <td key={j} title={str} onDoubleClick={() => copy(cell == null ? '' : str)}>
-                          {cell === null ? (
-                            <em>NULL</em>
-                          ) : tone ? (
-                            <span className={'badge ' + tone}>{str}</span>
-                          ) : typeof cell === 'number' && result.columns[j] === 'amount' ? (
-                            cell.toFixed(2)
-                          ) : (
-                            str
-                          )}
+                          <CellDisplay value={cell} name={result.columns[j]} />
                         </td>
                       )
                     })}

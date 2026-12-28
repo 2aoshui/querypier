@@ -35,6 +35,14 @@ try {
   const click = (name, area = page) => button(name, area).click()
   const see = async (text) => page.getByText(text, { exact: false }).first().waitFor()
   await see('SP-2608128')
+  await page.evaluate(() => document.fonts.ready.then(() => {}))
+  await page.waitForFunction(
+    () =>
+      Math.abs(
+        document.querySelector('.cm-line')?.getBoundingClientRect().top -
+          document.querySelector('.cm-activeLineGutter')?.getBoundingClientRect().top,
+      ) < 3,
+  )
   const offset = await page.evaluate(() =>
     Math.abs(
       document.querySelector('.cm-line').getBoundingClientRect().top -
@@ -74,12 +82,32 @@ try {
   await click('同步', scope)
   await click('结构同步', scope)
   await modal.getByRole('combobox').first().selectOption('products')
+  await click('多选', modal)
+  await modal.getByRole('checkbox', { name: 'stores' }).check()
   await click('预览差异', modal)
+  await see('2 张表 · 2 张有变更')
   await see('CREATE TABLE')
   await modal.getByRole('checkbox').check()
   await click('执行同步', modal)
   await modal.waitFor({ state: 'hidden' })
   assert((await page.evaluate(() => window.pier.objects('pier-replica'))).some((o) => o.name === 'products'))
+  await click('同步', scope)
+  await click('数据同步', scope)
+  await modal.getByRole('combobox').first().selectOption('products')
+  await click('多选', modal)
+  await modal.getByRole('checkbox', { name: 'stores' }).check()
+  await click('预览差异', modal)
+  await see('2 张表 · 2 张有变更 · 8 行写入')
+  await snap('batch')
+  await modal.getByRole('checkbox').check()
+  await click('执行同步', modal)
+  await modal.waitFor({ state: 'hidden' })
+  assert.deepEqual(
+    await page.evaluate(
+      async () => (await window.pier.query('pier-replica', 'SELECT COUNT(*) FROM stores')).rows,
+    ),
+    [[4]],
+  )
   await click('导入', scope)
   await modal.getByRole('combobox').selectOption('stores')
   await click('选择 CSV 或 JSON 文件', modal)
@@ -94,6 +122,30 @@ try {
   await scope.getByText('城阳分店', { exact: true }).waitFor()
   await click('格式化', scope)
   await scope.locator('.cm-content').getByText('FROM', { exact: true }).waitFor()
+  const script = join(dir, 'saved.sql')
+  await page.locator('.tab.active .dirty').waitFor()
+  await page.keyboard.press('Control+w')
+  await click('继续编辑', modal)
+  assert.match(await scope.locator('.cm-content').innerText(), /stores/)
+  await app.evaluate(({ dialog, BrowserWindow }) => {
+    dialog.showMessageBoxSync = (_win, opts) => {
+      globalThis.leavePrompt = opts.message
+      return 0
+    }
+    BrowserWindow.getAllWindows()[0].close()
+  })
+  const until = Date.now() + 6000
+  while (!(await app.evaluate(() => globalThis.leavePrompt)) && Date.now() < until)
+    await new Promise((r) => setTimeout(r, 100))
+  assert.match(await app.evaluate(() => globalThis.leavePrompt), /尚未保存/)
+  await app.evaluate(({ dialog }, script) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: script })
+  }, script)
+  await page.locator('.tab.active [title="关闭标签"]').click()
+  await click('保存并关闭', modal)
+  await modal.waitFor({ state: 'hidden' })
+  assert.match(await readFile(script, 'utf8'), /stores/)
+  assert.equal(await page.locator('.tab .dirty').count(), 0)
   await click('新建连接', page.locator('aside'))
   await click('MySQL', modal)
   await snap('create')
@@ -114,7 +166,7 @@ try {
   await snap('home')
   assert.deepEqual(errors, [])
   console.log(
-    'Electron UI passed · query, filter, export, data/schema sync, import, keyboard, file creation, profile, theme',
+    'Electron UI passed · query, filter, export, data/schema sync, import, keyboard, unsaved tab/window, file creation, profile, theme',
   )
 } catch (e) {
   if (page) {
@@ -124,5 +176,10 @@ try {
   }
   throw e
 } finally {
+  await app
+    .evaluate(({ dialog }) => {
+      dialog.showMessageBoxSync = () => 1
+    })
+    .catch(() => {})
   await app.close()
 }

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { connect as connectPipe } from 'node:net'
 import { realpathSync } from 'node:fs'
 import {
   createConnection,
@@ -60,7 +61,7 @@ function result(limit: number, forSync: boolean) {
     else grid.truncated = true
   }
   function finish() {
-    if (binary) throw new Error('暂不支持含二进制值的表同步')
+    if (binary) throw new Error('暂不支持含二进制值的表同步或行编辑')
     if (forSync && grid.truncated) throw new Error(`单表同步上限为 ${limit} 行、16 MiB`)
     return grid
   }
@@ -152,6 +153,17 @@ export class SQLite {
     return [...tables.values()]
   }
 
+  async rows(sql: string, params: Cell[], strict = false): Promise<Grid> {
+    const stmt = singleStatement(this.db, sql)
+    const out = result(DISPLAY_ROWS, strict)
+    out.grid.columns = stmt.columns().map((c) => c.name)
+    for (const row of stmt.iterate(...params)) {
+      out.push(row as unknown as unknown[])
+      if (out.grid.truncated) break
+    }
+    return out.finish()
+  }
+
   async execute(sql: string, params: Cell[] = []): Promise<void> {
     const stmt = singleStatement(this.db, sql)
     const info = stmt.run(
@@ -180,9 +192,10 @@ export class MySQL {
   private readonly connection: Connection
   private failure?: Error
 
-  constructor(profile: Profile) {
+  constructor(profile: Profile, pipe?: string) {
     this.connection = createConnection({
       host: profile.host,
+      stream: pipe ? connectPipe({ path: pipe }) : undefined,
       port: profile.port,
       user: profile.user,
       password: profile.password,
@@ -265,9 +278,20 @@ export class MySQL {
     return [...tables.values()]
   }
 
+  async rows(sql: string, params: Cell[], strict = false): Promise<Grid> {
+    const [rows, fields] = await this.connection
+      .promise()
+      .execute<RowDataPacket[][]>({ sql, rowsAsArray: true }, params)
+    const out = result(DISPLAY_ROWS, strict)
+    out.grid.columns = fields.map((f) => f.name)
+    for (const row of rows) out.push(row)
+    return out.finish()
+  }
+
   async execute(sql: string, params: Cell[] = []): Promise<void> {
     if (params.length) {
       const [info] = await this.connection.promise().execute<ResultSetHeader>(sql, params)
+      if (info.affectedRows !== 1) throw new Error('实际写入行数不符，请刷新后重试')
       if (info.warningStatus) throw new Error('写入出现 MySQL 警告，已中止操作。请检查类型和字段长度')
     } else await this.connection.promise().query(sql)
   }

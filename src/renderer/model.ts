@@ -57,6 +57,12 @@ export interface Tab {
   name: string
   code: string
   object?: string
+  objectType?: string
   auto?: boolean
+  dirty?: boolean
+  detached?: boolean
 }
+export type Ensure = (profile: Profile, pw?: string, sshPassword?: string) => Promise<void>
+export const gatewayFor = (p: Profile, profiles: Profile[]) =>
+  profiles.find((g) => g.kind === 'ssh' && g.id === p.sshId)
 export type Objects = Record<string, DbObject[]>

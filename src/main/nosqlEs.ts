@@ -1,4 +1,6 @@
-import { isIPv6 } from 'node:net'
+import { isIPv6, isIP } from 'node:net'
+import { request as http, type IncomingMessage } from 'node:http'
+import { request as https } from 'node:https'
 import type { Profile, Grid } from '../shared/types'
 import type { NoSqlSession } from './nosql'
 import { cell, recordGrid, MAX_OBJECTS, MAX_ROWS } from './nosqlGrid'
@@ -7,17 +9,13 @@ type JsonObject = Record<string, unknown>
 const isObject = (item: unknown): item is JsonObject =>
   !!item && typeof item === 'object' && !Array.isArray(item)
 
-async function readBody(response: Response): Promise<unknown> {
-  if (!response.body) return null
-  const reader = response.body.getReader()
+async function readBody(response: IncomingMessage): Promise<unknown> {
   const chunks: Uint8Array[] = []
   let bytes = 0
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
+  for await (const value of response) {
     bytes += value.byteLength
     if (bytes > 8 * 1024 * 1024) {
-      await reader.cancel()
+      response.destroy()
       throw new Error('Elasticsearch 返回内容超过 8 MiB，请减小 size 或指定 _source 字段')
     }
     chunks.push(value)
@@ -59,7 +57,7 @@ function resultGrid(result: unknown): Grid {
   }
 }
 
-export async function openEs(profile: Profile): Promise<NoSqlSession> {
+export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSession> {
   const host = isIPv6(profile.host) ? `[${profile.host}]` : profile.host
   const base = new URL(`${profile.tls ? 'https' : 'http'}://${host}:${profile.port}/`)
   const stop = new AbortController()
@@ -79,26 +77,40 @@ export async function openEs(profile: Profile): Promise<NoSqlSession> {
     if (url.origin !== base.origin) throw new Error('只能请求当前 Elasticsearch 集群')
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)])
     try {
-      const response = await fetch(url, {
-        method,
-        body,
-        signal,
-        redirect: 'manual',
-        headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
+      // Keep the original host, HTTP Host header and TLS name even over an SSH pipe.
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        const send = profile.tls ? https : http
+        const req = send(
+          url,
+          {
+            method,
+            signal,
+            agent: false,
+            socketPath: pipe,
+            servername: isIP(profile.host) ? undefined : profile.host,
+            headers: body
+              ? { ...headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
+              : headers,
+          },
+          resolve,
+        )
+        req.on('error', reject)
+        req.end(body)
       })
-      if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel()
+      const status = response.statusCode ?? 0
+      if (status >= 300 && status < 400) {
+        response.destroy()
         throw new Error('已拒绝 HTTP 重定向，请核对主机、端口和 TLS 设置')
       }
       const result = await readBody(response)
-      if (!response.ok) {
+      if (status < 200 || status >= 300) {
         const error = isObject(result) ? result.error : result
         const reason = isObject(error) ? (error.reason ?? error.type) : error
         throw new Error(
-          `Elasticsearch HTTP ${response.status} · ${String(reason || response.statusText).slice(0, 500)}`,
+          `Elasticsearch HTTP ${status} · ${String(reason || response.statusMessage).slice(0, 500)}`,
         )
       }
-      return method === 'HEAD' ? { status: response.status } : result
+      return method === 'HEAD' ? { status } : result
     } catch (error) {
       if (stop.signal.aborted) throw new Error('Elasticsearch 连接已关闭')
       if (signal.aborted) throw new Error('Elasticsearch 请求超时，写操作请检查执行结果')
@@ -127,7 +139,7 @@ export async function openEs(profile: Profile): Promise<NoSqlSession> {
           throw new Error('请求正文不是有效的 JSON')
         }
         if (method === 'HEAD') throw new Error('HEAD 请求不能包含正文')
-        // fetch prohibits GET bodies. Map only known search endpoints to their POST equivalents.
+        // Map only known search endpoints to their POST equivalents for GET bodies.
         if (method === 'GET') {
           if (!/\/(?:_search|_count|_mget)$/.test(path.split('?')[0])) {
             throw new Error('此路径不支持带正文的 GET 请求，请检查方法')

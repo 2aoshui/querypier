@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { createClient, RESP_TYPES } from 'redis'
 import type { Profile, Grid, Cell } from '../shared/types'
 import type { NoSqlSession } from './nosql'
+import { redisTools } from './redisTools'
 import { cell, MAX_OBJECTS, MAX_ROWS } from './nosqlGrid'
 
 // These commands take ownership of the socket or change the session identity.
@@ -91,18 +92,19 @@ function resultGrid(args: string[], result: unknown): Grid {
   return { columns, rows, truncated: values.length > MAX_ROWS * width }
 }
 
-export async function openRedis(profile: Profile): Promise<NoSqlSession> {
+export async function openRedis(profile: Profile, pipe?: string): Promise<NoSqlSession> {
   const database = profile.database.trim() || '0'
   if (!/^\d+$/.test(database) || !Number.isSafeInteger(Number(database))) {
     throw new Error('Redis 数据库编号必须是非负整数')
   }
   const { host, port, tls } = profile
-  const socket = { host, port, connectTimeout: 8_000, reconnectStrategy: false as const }
+  const settings = { connectTimeout: 8_000, reconnectStrategy: false as const }
+  const socket = pipe ? { path: pipe, ...settings } : { host, port, ...settings }
   const client = createClient({
     RESP: 2,
     socket: tls
-      ? { ...socket, tls: true, rejectUnauthorized: true, servername: isIP(host) ? undefined : host }
-      : socket,
+      ? { ...socket, host, tls: true, rejectUnauthorized: true, servername: isIP(host) ? undefined : host }
+      : { ...socket, tls: false },
     database: Number(database),
     username: profile.user || undefined,
     password: profile.password || undefined,
@@ -147,7 +149,10 @@ export async function openRedis(profile: Profile): Promise<NoSqlSession> {
     throw error
   }
 
+  const tools = redisTools((args) => client.sendCommand(args))
   return {
+    redisEntry: (name) => run(() => tools.read(name)),
+    redisChange: (change) => run(() => tools.apply(change)),
     async query(text) {
       const args = parseCommand(text)
       return resultGrid(args, await run(() => client.sendCommand(args)))

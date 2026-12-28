@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { EditorState, Prec } from '@codemirror/state'
+import { Compartment, EditorState, Prec, type Text } from '@codemirror/state'
 import {
   EditorView,
   drawSelection,
@@ -40,6 +40,7 @@ export function Editor({
   editor,
   run,
   save,
+  changed,
   active,
 }: {
   tab: Tab
@@ -47,18 +48,14 @@ export function Editor({
   editor: React.RefObject<EditorView | null>
   run: () => void
   save: () => void
+  changed: (doc: Text, initial: boolean) => void
   active: boolean
 }) {
   const root = useRef<HTMLDivElement>(null)
-  const actions = useRef({ run, save })
-  actions.current = { run, save }
+  const actions = useRef({ run, save, changed })
+  actions.current = { run, save, changed }
+  const language = useRef(new Compartment())
   useEffect(() => {
-    const schema = Object.fromEntries(objects.map((o) => [o.name, o.columns?.map((c) => c.name) || []]))
-    const language = isSql(tab.profile)
-      ? sql({ dialect: tab.profile.kind === 'mysql' ? MySQL : SQLite, schema, upperCaseKeywords: true })
-      : tab.profile.kind === 'es'
-        ? json()
-        : []
     const view = new EditorView({
       parent: root.current!,
       state: EditorState.create({
@@ -72,7 +69,10 @@ export function Editor({
           bracketMatching(),
           closeBrackets(),
           autocompletion(),
-          language,
+          language.current.of(tab.profile.kind === 'es' ? json() : []),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) actions.current.changed(update.state.doc, false)
+          }),
           syntaxHighlighting(colors),
           EditorView.contentAttributes.of({ 'aria-label': '查询编辑器', spellcheck: 'false' }),
           Prec.highest(
@@ -104,11 +104,25 @@ export function Editor({
       }),
     })
     editor.current = view
+    actions.current.changed(view.state.doc, true)
     return () => {
       view.destroy()
       editor.current = null
     }
   }, [tab.id])
+  useEffect(() => {
+    if (!isSql(tab.profile)) return
+    const schema = Object.fromEntries(objects.map((o) => [o.name, o.columns?.map((c) => c.name) || []]))
+    editor.current?.dispatch({
+      effects: language.current.reconfigure(
+        sql({
+          dialect: tab.profile.kind === 'mysql' ? MySQL : SQLite,
+          schema,
+          upperCaseKeywords: true,
+        }),
+      ),
+    })
+  }, [objects, tab.id])
   useEffect(() => {
     if (active) editor.current?.requestMeasure()
   }, [active])

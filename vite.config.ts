@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 export default defineConfig({
   base: './',
+  define: { 'import.meta.env.APP_VERSION': JSON.stringify(process.env.npm_package_version || 'dev') },
   build: {
     outDir: 'dist/ui',
     rollupOptions: {

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import type { Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import {
   Play,
@@ -12,22 +13,32 @@ import {
   SquareTerminal,
   Braces,
   AlignLeft,
+  KeyRound,
+  TableProperties,
+  ListTree,
   LoaderCircle,
 } from 'lucide-react'
+import { RedisDialog } from './RedisDialog'
+import { IndexInfo } from './IndexInfo'
 import { Result } from './Result'
 import { Modal, Transfer, Engine } from './Dialogs'
 import { Editor } from './Editor'
-import { isSql, message, type Tab, type Notify } from './model'
+import { isSql, message, type Tab, type Notify, type Ensure } from './model'
 import type { DbObject, Grid, Profile } from '../shared/types'
 
 type Props = {
   tab: Tab
+  closing: boolean
+  finishClose: (confirmed: boolean) => void
+  markDirty: (value: boolean) => void
+  openScript: (code: string) => void
   active: boolean
   profiles: Profile[]
   objects: DbObject[]
   notify: Notify
   refresh: (id: string) => Promise<void>
-  ensure: (p: Profile, pw?: string) => Promise<void>
+  ensure: Ensure
+  openTable: (o: DbObject) => void
   online: string[]
 }
 function requiresConfirmation(p: Profile, statement: string) {
@@ -38,7 +49,21 @@ function requiresConfirmation(p: Profile, statement: string) {
     statement,
   )
 }
-export function Workbench({ tab, active, profiles, objects, notify, refresh, ensure, online }: Props) {
+export function Workbench({
+  tab,
+  closing,
+  finishClose,
+  markDirty,
+  openScript,
+  openTable,
+  active,
+  profiles,
+  objects,
+  notify,
+  refresh,
+  ensure,
+  online,
+}: Props) {
   const [busy, wait] = useState(false)
   const [result, show] = useState<Grid>()
   const [err, report] = useState('')
@@ -46,13 +71,26 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
   const [version, bump] = useState(0)
   const [height, setHeight] = useState(32)
   const [history, record] = useState<string[]>([])
-  const [modal, open] = useState<'history' | 'schema' | 'import' | 'data' | 'confirm'>()
+  const [modal, open] = useState<'history' | 'schema' | 'import' | 'data' | 'confirm' | 'redis' | 'es'>()
   const [pending, stage] = useState('')
   const [sync, menu] = useState(false)
   const editor = useRef<EditorView | null>(null)
+  const baseline = useRef<Text | null>(null)
+  const modified = useRef(false)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const changed = (doc: Text, initial = false) => {
+    if (initial) baseline.current = doc
+    const dirty = !baseline.current?.eq(doc)
+    if (modified.current !== dirty) {
+      modified.current = dirty
+      markDirty(dirty)
+    }
+  }
   const container = useRef<HTMLDivElement>(null)
   const p = tab.profile
   const relational = isSql(p)
+  const source = objects.find((o) => o.name === tab.object)
   const write = (insert: string) => {
     const v = editor.current!
     v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert }, selection: { anchor: 0 } })
@@ -69,6 +107,7 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
       const grid = await window.pier.query(p.id, q)
       time(Math.round(performance.now() - start))
       show(grid)
+      if (!relational && requiresConfirmation(p, q)) void refresh(p.id)
       if (relational && /^(CREATE|DROP|ALTER|USE|RENAME|ATTACH|DETACH)\b/i.test(q)) void refresh(p.id)
     } catch (e) {
       report(message(e))
@@ -79,7 +118,7 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
     }
   }
   function run() {
-    if (busy) return
+    if (busy || tab.detached) return
     const { from, to } = editor.current!.state.selection.main
     const q = (to > from ? text().slice(from, to) : text()).trim()
     if (!q) return notify('请输入查询内容', true)
@@ -111,29 +150,46 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
       notify(message(e), true)
     }
   }
-  async function save() {
+  async function save(close = false) {
+    if (saving || !editor.current) return
+    setSaving(true)
+    setSaveError('')
+    const doc = editor.current.state.doc
     try {
-      if (await window.pier.saveScript(text())) notify('查询已保存')
+      if ((await window.pier.saveScript(doc.toString())) && editor.current) {
+        baseline.current = doc
+        changed(editor.current.state.doc)
+        notify('查询已保存')
+        if (close && !modified.current) finishClose(true)
+      }
     } catch (e) {
-      notify(message(e), true)
+      if (close) setSaveError(message(e))
+      else notify(message(e), true)
+    } finally {
+      setSaving(false)
     }
   }
   async function load() {
     try {
       const value = await window.pier.readScript()
-      if (value !== undefined) write(value)
+      if (value !== undefined) openScript(value)
     } catch (e) {
       notify(message(e), true)
     }
   }
   return (
     <>
+      {tab.detached && (
+        <div className="read-reason">
+          连接已断开。草稿仍可编辑、复制或另存为文件。请重新连接后在新标签中执行。
+        </div>
+      )}
       <div className="toolbar">
         <button
           className="primary run"
           title="执行选中内容或全部文本 (Ctrl+Enter)"
           onClick={run}
-          disabled={busy}
+          disabled={busy || tab.detached}
         >
           {busy ? <LoaderCircle className="spin" /> : <Play size={14} fill="currentColor" />}运行{' '}
           <kbd>Ctrl ↵</kbd>
@@ -148,7 +204,7 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
         <button className="icon" title="打开查询文件" onClick={load}>
           <FolderOpen />
         </button>
-        <button className="icon" title="另存为 (Ctrl+S)" onClick={save}>
+        <button className="icon" title="另存为 (Ctrl+S)" disabled={saving} onClick={() => save()}>
           <Save />
         </button>
         <button title="本标签的查询历史" onClick={() => open('history')}>
@@ -156,8 +212,26 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
           历史
         </button>
         <div className="grow" />
-        {relational && (
+        {!tab.detached && p.kind === 'redis' && (
+          <button className="accent-tool" disabled={busy} onClick={() => open('redis')}>
+            <KeyRound />
+            键管理
+          </button>
+        )}
+        {!tab.detached && p.kind === 'es' && (
+          <button className="accent-tool" onClick={() => open('es')}>
+            <ListTree />
+            索引详情
+          </button>
+        )}
+        {!tab.detached && relational && (
           <>
+            {source && (
+              <button className="accent-tool" onClick={() => openTable(source)}>
+                <TableProperties />
+                浏览表
+              </button>
+            )}
             <button onClick={() => open('import')}>
               <FileUp />
               导入
@@ -204,7 +278,15 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
       </div>
       <div className="split" ref={container}>
         <div className="editor-shell" style={{ height: height + '%' }}>
-          <Editor tab={tab} active={active} objects={objects} editor={editor} run={run} save={save} />
+          <Editor
+            tab={tab}
+            active={active}
+            objects={objects}
+            editor={editor}
+            run={run}
+            save={save}
+            changed={changed}
+          />
           <span className="language">
             {relational ? (
               'SQL'
@@ -231,14 +313,64 @@ export function Workbench({ tab, active, profiles, objects, notify, refresh, ens
         />
         <Result key={version} result={result} busy={busy} ms={ms} error={err} notify={notify} />
       </div>
-      {modal === 'history' ? (
+      {closing && (
+        <Modal
+          title="保存查询更改？"
+          small
+          busy={saving}
+          close={() => {
+            setSaveError('')
+            finishClose(false)
+          }}
+        >
+          <p>「{tab.name}」有未保存的内容。关闭后将无法恢复。</p>
+          {saveError && <div className="error">{saveError}</div>}
+          <footer>
+            <button disabled={saving} onClick={() => finishClose(true)}>
+              放弃更改
+            </button>
+            <div className="grow" />
+            <button
+              disabled={saving}
+              onClick={() => {
+                setSaveError('')
+                finishClose(false)
+              }}
+            >
+              继续编辑
+            </button>
+            <button disabled={saving} className="primary" onClick={() => save(true)}>
+              <Save />
+              保存并关闭
+            </button>
+          </footer>
+        </Modal>
+      )}
+      {modal === 'redis' ? (
+        <RedisDialog
+          profile={p}
+          initial={tab.object}
+          notify={notify}
+          close={() => open(undefined)}
+          done={(name) => {
+            open(undefined)
+            void refresh(p.id)
+            if (tab.object === name && text() === tab.code) void execute(tab.code)
+            else if (!tab.object && text() === tab.code && tab.code.startsWith('SCAN '))
+              void execute(tab.code)
+          }}
+        />
+      ) : modal === 'es' ? (
+        <IndexInfo profile={p} objects={objects} initial={tab.object} close={() => open(undefined)} />
+      ) : modal === 'history' ? (
         <Modal title="查询历史" close={() => open(undefined)}>
           <div className="history">
             {history.map((q, i) => (
               <button
                 key={i}
                 onClick={() => {
-                  write(q)
+                  if (modified.current) openScript(q)
+                  else write(q)
                   open(undefined)
                 }}
               >

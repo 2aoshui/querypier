@@ -1,8 +1,11 @@
-import type { Cell, DbObject, Grid, Profile, SyncPlan } from '../shared/types'
+import { browseTable, writeTableRow } from './table'
+import type { Cell, DbObject, Grid, Profile, SyncPlan, Browse, TablePage, WriteRow } from '../shared/types'
 import { checkWritable, insertSql, isGenerated, MAX_ROWS, MySQL, SQLite, type Driver } from './sqlDriver'
-import { makePlan } from './sqlSync'
+import { makePlan, syncBatch } from './sqlSync'
 
 export interface SqlSession {
+  browse(options: Browse): Promise<TablePage>
+  writeRow(change: WriteRow): Promise<void>
   query(text: string): Promise<Grid>
   objects(): Promise<DbObject[]>
   importRows(table: string, columns: string[], rows: Cell[][]): Promise<number>
@@ -38,6 +41,15 @@ class Session implements SqlSession {
     }
   }
 
+  browse(options: Browse) {
+    return this.run((db) => browseTable(db, options))
+  }
+  writeRow(change: WriteRow) {
+    return this.run(async (db) => {
+      await db.ensureReady()
+      await transaction(db, () => writeTableRow(db, change))
+    })
+  }
   query(text: string) {
     return this.run((db) => {
       if (!text.trim() || text.includes('\0')) throw new Error('请输入有效的 SQL')
@@ -85,10 +97,10 @@ class Session implements SqlSession {
   }
 }
 
-export async function openSql(profile: Profile, sqlitePath: string): Promise<SqlSession> {
+export async function openSql(profile: Profile, sqlitePath: string, pipe?: string): Promise<SqlSession> {
   if (profile.kind === 'sqlite') return new Session(new SQLite(sqlitePath))
   if (profile.kind !== 'mysql') throw new Error('请选择 MySQL 或 SQLite 连接')
-  const db = new MySQL(profile)
+  const db = new MySQL(profile, pipe)
   try {
     await db.connect()
     return new Session(db)
@@ -104,7 +116,7 @@ export async function openSql(profile: Profile, sqlitePath: string): Promise<Sql
 export async function syncSql(
   source: SqlSession,
   target: SqlSession,
-  table: string,
+  table: string | string[],
   mode: 'schema' | 'data',
   fingerprint?: string,
 ): Promise<SyncPlan> {
@@ -120,6 +132,7 @@ export async function syncSql(
       if (from === to) throw new Error('源库与目标库不能相同')
       const apply = fingerprint !== undefined
       const work = async () => {
+        if (Array.isArray(table)) return syncBatch(src, dst, table, mode, [from, to], fingerprint)
         const { plan, execute } = await makePlan(src, dst, table, mode, apply, [from, to])
         if (apply) {
           if (!fingerprint || fingerprint !== plan.fingerprint) throw new Error('同步内容已变化，请重新预览')

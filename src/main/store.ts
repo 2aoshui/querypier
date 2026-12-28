@@ -9,11 +9,13 @@ export interface Cipher {
   encrypt(value: string): string
   decrypt(value: string): string
 }
-const identity = (p: Profile) => JSON.stringify([p.kind, p.host, p.port, p.user, p.keyFile, p.tls])
+const identity = (p: Profile) => JSON.stringify([p.kind, p.host, p.port, p.user, p.keyFile, p.tls, p.sshId])
 
 function clean(p: Profile): Profile {
   const { kind, host, user, database, port, tls, name, group } = p
   if (!['mysql', 'ssh', 'redis', 'sqlite', 'es'].includes(kind)) throw Error('不支持此连接类型')
+  if (p.sshId && (!['mysql', 'es', 'redis'].includes(kind) || typeof p.sshId !== 'string'))
+    throw Error('此连接不能使用 SSH 跳板')
   if (!name.trim()) throw Error('请填写连接名称')
   if (kind === 'sqlite') {
     if (!database.trim()) throw Error('请选择 SQLite 文件')
@@ -32,6 +34,7 @@ function clean(p: Profile): Profile {
     database: database.trim(),
     user: user.trim(),
     tls: !!tls,
+    sshId: p.sshId || undefined,
     keyFile: kind === 'ssh' ? p.keyFile : undefined,
   }
 }
@@ -55,6 +58,13 @@ export class ProfileStore {
     if (!profile) throw Error('找不到该连接')
     return profile
   }
+  private validateRoute(p: Profile) {
+    if (p.sshId && this.get(p.sshId).kind !== 'ssh') throw Error('请选择有效的 SSH 跳板')
+  }
+  private protectRoute(id: string) {
+    const dependent = this.entries.find((e) => e.profile.sshId === id)
+    if (dependent) throw Error('「' + dependent.profile.name + '」仍使用此跳板。请先更换或移除其 SSH 隧道。')
+  }
   private previous(p: Profile) {
     const old = this.entries.find((e) => e.profile.id === p.id)
     if (p.id && !old) throw Error('不能修改示例连接或未知连接')
@@ -69,6 +79,7 @@ export class ProfileStore {
     if (samples.some((s) => s.id === p.id)) return this.get(p.id)
     const old = this.previous(p)
     const profile = clean(p)
+    this.validateRoute(profile)
     if (p.password !== undefined) return { ...profile, password: p.password || undefined }
     if (old?.secret) {
       if (identity(old.profile) !== identity(profile)) throw Error('连接地址或身份已变更，请重新输入密码')
@@ -79,6 +90,8 @@ export class ProfileStore {
   save(p: Profile, remember: boolean) {
     const old = this.previous(p)
     const profile = clean(p)
+    this.validateRoute(profile)
+    if (old && identity(old.profile) !== identity(profile)) this.protectRoute(p.id)
     const secret =
       remember && p.password
         ? this.cipher.encrypt(p.password)
@@ -90,6 +103,7 @@ export class ProfileStore {
   }
   remove(id: string) {
     this.previous(this.get(id))
+    this.protectRoute(id)
     this.replace(this.entries.filter((e) => e.profile.id !== id))
   }
 }

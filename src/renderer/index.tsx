@@ -10,6 +10,8 @@ import {
   PanelLeft,
   LayoutGrid,
   FileCode2,
+  Table2,
+  Route,
   SquareTerminal,
   CheckCircle2,
   AlertCircle,
@@ -25,12 +27,14 @@ import {
 import { sampleIds } from '../shared/api'
 import type { Profile, DbObject, Kind } from '../shared/types'
 import { Terminal } from './Terminal'
+import { TableBrowser } from './TableBrowser'
 import { Workbench } from './Workbench'
 import { Sidebar } from './Sidebar'
 import { Modal, Engine, Connection, blank } from './Dialogs'
-import { engines, initial, inspect, message, isSql, type Tab, type Objects } from './model'
+import { engines, initial, inspect, message, isSql, gatewayFor, type Tab, type Objects } from './model'
 import './style.css'
 import './dialog.css'
+import './features.css'
 
 const pier = window.pier
 function Mark() {
@@ -56,6 +60,17 @@ function App() {
   const [objects, catalog] = useState<Objects>({})
   const [tabs, setTabs] = useState<Tab[]>([])
   const [active, select] = useState('')
+  const [closing, setClosing] = useState('')
+  const dirty = tabs.some((t) => t.dirty)
+  useEffect(() => {
+    if (!dirty) return
+    const protect = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = false
+    }
+    window.addEventListener('beforeunload', protect)
+    return () => window.removeEventListener('beforeunload', protect)
+  }, [dirty])
   const [dialog, open] = useState<{ p: Profile; type: 'edit' | 'login' | 'delete' | 'disconnect' }>()
   const [notice, toast] = useState<{ text: string; error?: boolean }>()
   const timer = useRef<number>(0)
@@ -79,12 +94,12 @@ function App() {
       notify('读取对象失败 · ' + message(e), true)
     }
   }
-  async function ensure(profile: Profile, pw?: string) {
+  async function ensure(profile: Profile, pw?: string, sshPassword?: string) {
     const { id } = profile
     if (online.includes(id)) return
     spin((a) => [...a, id])
     try {
-      await pier.connect(id, pw)
+      await pier.connect(id, pw, sshPassword)
       update((a) => [...new Set([...a, id])])
       if (profile.kind !== 'ssh') await refresh(id)
     } finally {
@@ -108,6 +123,7 @@ function App() {
       id: crypto.randomUUID(),
       profile,
       name,
+      objectType: obj?.type,
       object: obj?.name ?? (sample ? 'orders' : undefined),
       code: fresh ? '' : obj ? inspect(profile, obj) : initial(profile),
       auto: !fresh && !ssh,
@@ -117,9 +133,16 @@ function App() {
   }
   async function connect(profile: Profile, obj?: DbObject) {
     if (busy.includes(profile.id)) return
-    const existing = tabs.find((t) => t.profile.id === profile.id && (!obj || obj.name === t.object))
+    const existing = tabs.find(
+      (t) => !t.detached && t.profile.id === profile.id && (!obj || (t.objectType && obj.name === t.object)),
+    )
     if (existing) return select(existing.id)
-    if (!online.includes(profile.id) && profile.kind !== 'sqlite' && !profile.saved)
+    const gate = gatewayFor(profile, profiles)
+    if (
+      !online.includes(profile.id) &&
+      profile.kind !== 'sqlite' &&
+      (!profile.saved || (gate && !gate.saved))
+    )
       return open({ type: 'login', p: profile })
     try {
       await ensure(profile)
@@ -128,20 +151,31 @@ function App() {
       notify(message(e), true)
     }
   }
-  function clear(id: string) {
+  function clear(id: string, interrupted = false) {
     update((a) => a.filter((k) => k !== id))
     catalog((a) => {
       const next = { ...a }
       delete next[id]
       return next
     })
-    setTabs((a) => a.filter((t) => t.profile.id !== id))
+    setTabs((a) =>
+      a.flatMap((t) => {
+        if (t.profile.id !== id || t.detached) return [t]
+        if (interrupted && t.dirty) return [{ ...t, detached: true, auto: false }]
+        return []
+      }),
+    )
   }
   async function disconnect(id: string) {
     await pier.disconnect(id)
     clear(id)
   }
-  function closeTab(t: Tab) {
+  function closeTab(t: Tab, discard = false) {
+    if (t.dirty && !discard) {
+      select(t.id)
+      return setClosing(t.id)
+    }
+    setClosing('')
     if (t.profile.kind === 'ssh') return open({ type: 'disconnect', p: t.profile })
     if (active === t.id) select(tabs.filter((a) => a !== t).at(-1)?.id || '')
     setTabs((a) => a.filter((i) => i !== t))
@@ -151,7 +185,7 @@ function App() {
   }
   const edit = (p: Profile) => open({ type: 'edit', p })
   function newQuery() {
-    if (p && p.kind !== 'ssh') append(p, undefined, true)
+    if (p && p.kind !== 'ssh' && !current?.detached) append(p, undefined, true)
     else add()
   }
   useEffect(() => {
@@ -160,7 +194,7 @@ function App() {
       .catch((e) => notify(message(e), true))
     return pier.onShell((e) => {
       if (e.closed) {
-        clear(e.id)
+        clear(e.id, true)
         notify(e.closed, true)
       }
     })
@@ -185,10 +219,10 @@ function App() {
     document.addEventListener('keydown', shortcuts)
     return () => document.removeEventListener('keydown', shortcuts)
   })
-  async function finish(profile: Profile, go: boolean, password?: string) {
+  async function finish(profile: Profile, go: boolean, password?: string, sshPassword?: string) {
     await reload()
     if (go) {
-      await ensure(profile, password)
+      await ensure(profile, password, sshPassword)
       append(profile)
     } else notify('连接已保存')
     open(undefined)
@@ -219,7 +253,10 @@ function App() {
                 <Engine kind={a.kind} size={18} />
                 {a.name}
               </button>
-              <span>{engines[a.kind].label}</span>
+              <span>
+                {engines[a.kind].label}
+                {a.sshId ? ' · SSH' : ''}
+              </span>
               <span className="grow">{a.kind === 'sqlite' ? a.database : a.host + ':' + a.port}</span>
               {on ? (
                 <button onClick={() => open({ type: 'disconnect', p: a })}>
@@ -271,12 +308,18 @@ function App() {
               <button title={t.profile.name + ' · ' + t.name} onClick={() => select(t.id)}>
                 {t.profile.kind === 'ssh' ? (
                   <SquareTerminal />
+                ) : isSql(t.profile) && t.objectType ? (
+                  <Table2 />
                 ) : isSql(t.profile) ? (
                   <FileCode2 />
                 ) : (
                   <Engine kind={t.profile.kind} />
                 )}
-                <span>{t.name}</span>
+                <span>
+                  {t.detached ? '离线 · ' : ''}
+                  {t.name}
+                </span>
+                {t.dirty && <i className="dirty" title="未保存" />}
               </button>
               <button title="关闭标签" onClick={() => closeTab(t)}>
                 <X size={13} />
@@ -286,7 +329,7 @@ function App() {
         </nav>
         <button
           className="icon"
-          title={p && p.kind !== 'ssh' ? '新建查询 (Ctrl+T)' : '新建连接'}
+          title={p && p.kind !== 'ssh' && !current?.detached ? '新建查询 (Ctrl+T)' : '新建连接'}
           onClick={newQuery}
         >
           <Plus />
@@ -334,8 +377,51 @@ function App() {
           <section className="page" key={t.id} hidden={t !== current}>
             {t.profile.kind === 'ssh' ? (
               <Terminal profile={t.profile} active={t === current} notify={notify} />
+            ) : isSql(t.profile) && t.objectType && t.object ? (
+              <TableBrowser
+                key={t.id}
+                profile={t.profile}
+                table={t.object}
+                objects={objects[t.profile.id] || []}
+                profiles={profiles}
+                notify={notify}
+                refresh={refresh}
+                ensure={ensure}
+                online={online}
+                query={() => {
+                  const obj = objects[t.profile.id]?.find((o) => o.name === t.object)
+                  if (obj) {
+                    const copy = {
+                      ...t,
+                      id: crypto.randomUUID(),
+                      name: obj.name + '.sql',
+                      objectType: undefined,
+                      code: inspect(t.profile, obj),
+                    }
+                    setTabs((a) => [...a, copy])
+                    select(copy.id)
+                  }
+                }}
+              />
             ) : (
               <Workbench
+                closing={closing === t.id}
+                finishClose={(confirmed) => (confirmed ? closeTab(t, true) : setClosing(''))}
+                markDirty={(value) =>
+                  setTabs((a) => a.map((tab) => (tab.id === t.id ? { ...tab, dirty: value } : tab)))
+                }
+                openScript={(code) => {
+                  const copy: Tab = {
+                    id: crypto.randomUUID(),
+                    name: '查询 ' + (tabs.length + 1),
+                    profile: t.profile,
+                    code,
+                    detached: t.detached,
+                  }
+                  setTabs((a) => [...a, copy])
+                  select(copy.id)
+                }}
+                openTable={(o) => connect(t.profile, o)}
                 tab={t}
                 active={t === current}
                 profiles={profiles}
@@ -373,15 +459,25 @@ function App() {
                 </>
               )}
             </span>
+            {current?.detached ? (
+              <span>离线草稿</span>
+            ) : (
+              p.sshId && (
+                <span className="route-on">
+                  <Route />经 {gatewayFor(p, profiles)?.name} 连接
+                </span>
+              )
+            )}
           </>
         )}
         <div className="grow" />
         <span>UTF-8</span>
-        <span>QueryPier 0.1.0</span>
+        <span>QueryPier {import.meta.env.APP_VERSION}</span>
       </div>
       {dialog &&
         (['edit', 'login'].includes(dialog.type) ? (
           <Connection
+            profiles={profiles}
             initial={dialog.p}
             login={dialog.type === 'login'}
             finish={finish}

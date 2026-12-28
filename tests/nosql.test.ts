@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer as http } from 'node:http'
-import { createServer as tcp, type Server } from 'node:net'
+import { type Server } from 'node:net'
+import { redisFixture } from './redis-fixture'
 import { test, type TestContext } from 'node:test'
 import type { Profile } from '../src/shared/types'
 import { openNoSql } from '../src/main/nosql'
@@ -96,34 +97,6 @@ test('ES · Basic Auth、索引筛选、查询、长整型和请求边界', asyn
   await db.close()
   await assert.rejects(db.query('GET /'), /已关闭/)
 })
-
-// Parse the RESP2 commands sent by the real redis client, including partial TCP frames.
-function redisFixture(reply: (args: string[]) => string) {
-  return tcp((socket) => {
-    let buffer = Buffer.alloc(0)
-    socket.on('data', (data) => {
-      buffer = Buffer.concat([buffer, data])
-      while (buffer.length) {
-        const first = buffer.indexOf('\r\n')
-        if (first === -1) return
-        const count = Number(buffer.toString('ascii', 1, first))
-        const args: string[] = []
-        let offset = first + 2
-        for (let i = 0; i < count; i++) {
-          const end = buffer.indexOf('\r\n', offset)
-          if (end === -1) return
-          const size = Number(buffer.toString('ascii', offset + 1, end))
-          offset = end + 2
-          if (buffer.length < offset + size + 2) return
-          args.push(buffer.toString('utf8', offset, offset + size))
-          offset += size + 2
-        }
-        buffer = buffer.subarray(offset)
-        socket.write(reply(args))
-      }
-    })
-  })
-}
 
 test('Redis · RESP2 登录、选库、游标、键类型和带引号参数', async (t) => {
   const calls: string[][] = []

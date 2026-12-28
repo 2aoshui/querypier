@@ -1,0 +1,389 @@
+import { useState, useRef, useEffect } from 'react'
+import {
+  Table2,
+  Columns3,
+  SquareCode,
+  RefreshCw,
+  ArrowLeftRight,
+  FileUp,
+  Plus,
+  Pencil,
+  Trash2,
+  KeyRound,
+  Search,
+  ArrowUp,
+  ArrowDown,
+  ChevronRight,
+  ChevronLeft,
+  ChevronsLeft,
+  X,
+  LockKeyhole,
+  LoaderCircle,
+  AlertCircle,
+} from 'lucide-react'
+import type { Browse, DbObject, Profile, TablePage } from '../shared/types'
+import type { Ensure, Notify } from './model'
+import { message } from './model'
+import { Transfer } from './Dialogs'
+import { RowDialog, type Edit } from './RowDialog'
+import { CellDisplay, ExportMenu } from './Result'
+
+interface Props {
+  profile: Profile
+  table: string
+  objects: DbObject[]
+  profiles: Profile[]
+  notify: Notify
+  refresh: (id: string) => Promise<void>
+  ensure: Ensure
+  online: string[]
+  query: () => void
+}
+
+export function TableBrowser({
+  profile,
+  table,
+  objects,
+  profiles,
+  notify,
+  refresh,
+  ensure,
+  online,
+  query,
+}: Props) {
+  const [options, update] = useState<Browse>({ table, limit: 50, offset: 0 })
+  const [filter, search] = useState('')
+  const [field, choose] = useState('')
+  const [page, show] = useState<TablePage>()
+  const [error, report] = useState('')
+  const [schema, toggle] = useState(false)
+  const [busy, wait] = useState(false)
+  const [active, select] = useState<number>()
+  const [edit, open] = useState<Edit>()
+  const [action, transfer] = useState<'data' | 'import'>()
+  const seq = useRef(0)
+  const [previous, setPrevious] = useState<number[]>([])
+  const scroller = useRef<HTMLDivElement>(null)
+  const id = profile.id
+  const current = active !== undefined ? page?.rows[active] : undefined
+  const canWrite = page && !page.readonly && !busy
+  const canEdit = canWrite && !!current && !page.fields.some((f, i) => f.pk && current[i] === null)
+  async function load(next: Browse, history = previous) {
+    const request = ++seq.current
+    wait(true)
+    report('')
+    select(undefined)
+    try {
+      const data = await window.pier.browse(id, next)
+      if (request !== seq.current) return
+      if (!data.rows.length && next.offset > 0) return void load({ ...next, offset: 0 })
+      setPrevious(next.offset ? history : [])
+      show(data)
+      update(next)
+      if (scroller.current) scroller.current.scrollTop = 0
+    } catch (e) {
+      if (request === seq.current) {
+        report(message(e))
+        show(undefined)
+      }
+    } finally {
+      if (request === seq.current) wait(false)
+    }
+  }
+  useEffect(() => {
+    void load(options)
+    return () => {
+      seq.current++
+    }
+  }, [id, table])
+  function apply() {
+    void load({ ...options, offset: 0, search: filter, field })
+  }
+  function reset() {
+    search('')
+    choose('')
+    void load({ table, offset: 0, limit: options.limit })
+  }
+  const original = objects.find((o) => o.name === table)
+  const next = page?.rows.length || 0
+  return (
+    <section className="table-view" aria-label={'数据表 ' + table}>
+      <div className="toolbar view-tabs">
+        <button className={!schema ? 'picked' : ''} onClick={() => toggle(false)}>
+          <Table2 />
+          数据
+        </button>
+        <button className={schema ? 'picked' : ''} onClick={() => toggle(true)}>
+          <Columns3 />
+          结构
+        </button>
+        <i />
+        <button onClick={query}>
+          <SquareCode />
+          SQL 查询
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => {
+            void load(options)
+            void refresh(id)
+          }}
+        >
+          <RefreshCw className={busy ? 'spin' : ''} />
+          刷新
+        </button>
+        <div className="grow" />
+        {original?.type === 'table' && (
+          <>
+            <button onClick={() => transfer('import')}>
+              <FileUp />
+              导入
+            </button>
+            <button onClick={() => transfer('data')}>
+              <ArrowLeftRight />
+              同步
+            </button>
+          </>
+        )}
+        {page && !schema && <ExportMenu grid={page} notify={notify} label="导出本页" />}
+      </div>
+      {!schema && (
+        <div className="row-actions">
+          <button disabled={!canWrite} className="row-add" onClick={() => open({ op: 'insert' })}>
+            <Plus />
+            新增记录
+          </button>
+          <button disabled={!canEdit} onClick={() => open({ op: 'update', original: current })}>
+            <Pencil />
+            编辑
+          </button>
+          <button
+            disabled={!canEdit}
+            className="remove-row"
+            onClick={() => open({ op: 'delete', original: current })}
+          >
+            <Trash2 />
+            删除
+          </button>
+          <div className="grow" />
+          <form
+            className="table-search"
+            onSubmit={(e) => {
+              e.preventDefault()
+              apply()
+            }}
+          >
+            <select value={field} aria-label="筛选字段" onChange={(e) => choose(e.target.value)}>
+              <option value="">全部字段</option>
+              {page?.columns.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+            <input
+              value={filter}
+              aria-label="筛选整张表"
+              placeholder="输入关键词，回车筛选"
+              onChange={(e) => search(e.target.value)}
+              maxLength={512}
+            />
+            {(filter || options.search) && (
+              <button type="button" title="清除筛选" onClick={reset}>
+                <X />
+              </button>
+            )}
+            <button type="submit" title="应用筛选" disabled={busy}>
+              <Search />
+            </button>
+          </form>
+        </div>
+      )}
+      {page?.readonly && (
+        <div className="read-reason">
+          <LockKeyhole size={13} />
+          {page.readonly}
+        </div>
+      )}
+      {error ? (
+        <div className="empty error">
+          <AlertCircle />
+          {error}
+          <button className="outline" onClick={reset}>
+            重新加载
+          </button>
+        </div>
+      ) : !page ? (
+        <div className="empty">
+          <LoaderCircle className="spin" />
+          加载中…
+        </div>
+      ) : schema ? (
+        <div className="grid-scroll">
+          <table className="schema-table">
+            <thead>
+              <tr>
+                {['#', '字段名', '数据类型', '主键顺序', '非空', '默认值', '属性'].map((x) => (
+                  <th key={x}>{x}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {page.fields.map((f, i) => (
+                <tr key={f.name}>
+                  <td className="ordinal">{i + 1}</td>
+                  <td>
+                    {!!f.pk && <KeyRound size={13} />} {f.name}
+                  </td>
+                  <td>{f.type || '—'}</td>
+                  <td>{f.pk || '—'}</td>
+                  <td>{f.notNull ? '是' : '否'}</td>
+                  <td>{f.defaultValue ?? '—'}</td>
+                  <td>{f.generated ? '生成列' : f.auto ? '自动编号' : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
+          <div className="grid-scroll table-data" ref={scroller}>
+            <table>
+              <thead>
+                <tr>
+                  <th className="ordinal">#</th>
+                  {page.fields.map((f) => (
+                    <th
+                      key={f.name}
+                      title={f.type}
+                      onClick={() =>
+                        void load({
+                          ...options,
+                          offset: 0,
+                          sort: f.name,
+                          desc: options.sort === f.name ? !options.desc : false,
+                        })
+                      }
+                    >
+                      <span>
+                        {!!f.pk && <KeyRound size={13} />}
+                        {f.name}
+                        {options.sort === f.name && (options.desc ? <ArrowDown /> : <ArrowUp />)}
+                      </span>
+                      <small>{f.type || '—'}</small>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {page.rows.map((row, i) => (
+                  <tr key={i} onClick={() => select(i)} className={i === active ? 'active-row' : ''}>
+                    <td className="ordinal">{options.offset + i + 1}</td>
+                    {row.map((value, j) => (
+                      <td
+                        key={j}
+                        title={String(value)}
+                        onDoubleClick={() => {
+                          if (canWrite && !page.fields.some((f, k) => f.pk && row[k] === null))
+                            open({ op: 'update', original: row, focus: j })
+                          else
+                            void navigator.clipboard
+                              .writeText(value == null ? '' : String(value))
+                              .then(() => notify('已复制'))
+                              .catch((e) => notify(message(e), true))
+                        }}
+                      >
+                        <CellDisplay value={value} name={page.columns[j]} />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!next && <div className="empty">{options.search ? '未找到匹配记录' : '表中暂无数据'}</div>}
+          </div>
+          <div className="pagination">
+            {options.search && <span className="active-filter">筛选中 · {options.field || '全部字段'}</span>}
+            <span>
+              {next ? options.offset + 1 : 0} – {options.offset + next} 行
+            </span>
+            <span className="edit-hint">
+              {!page.readonly &&
+                (active === undefined
+                  ? '双击单元格编辑记录'
+                  : '已选中第 ' + (options.offset + active + 1) + ' 行')}
+            </span>
+            <div className="grow" />
+            <select
+              value={options.limit}
+              aria-label="表格每页行数"
+              onChange={(e) => void load({ ...options, offset: 0, limit: Number(e.target.value) })}
+            >
+              {[20, 50, 100, 200, 500].map((n) => (
+                <option key={n} value={n}>
+                  {n} 行 / 页
+                </option>
+              ))}
+            </select>
+            <button
+              className="icon"
+              title="回到第一页"
+              disabled={!options.offset || busy}
+              onClick={() => void load({ ...options, offset: 0 })}
+            >
+              <ChevronsLeft />
+            </button>
+            <button
+              className="icon"
+              title="上一页"
+              disabled={!options.offset || busy}
+              onClick={() => void load({ ...options, offset: previous.at(-1) ?? 0 }, previous.slice(0, -1))}
+            >
+              <ChevronLeft />
+            </button>
+            <span>第 {previous.length + 1} 页</span>
+            <button
+              className="icon"
+              title="下一页"
+              disabled={!page.more || busy}
+              onClick={() =>
+                void load({ ...options, offset: options.offset + next }, [...previous, options.offset])
+              }
+            >
+              <ChevronRight />
+            </button>
+          </div>
+        </>
+      )}
+      {edit && page && (
+        <RowDialog
+          profile={profile}
+          table={table}
+          page={page}
+          edit={edit}
+          close={() => open(undefined)}
+          saved={() => {
+            open(undefined)
+            void load(options)
+          }}
+          notify={notify}
+        />
+      )}
+      {action && (
+        <Transfer
+          source={profile}
+          profiles={profiles}
+          tables={objects}
+          table={table}
+          notify={notify}
+          refresh={refresh}
+          ensure={ensure}
+          online={online}
+          close={() => {
+            transfer(undefined)
+            if (action === 'import') void load(options)
+          }}
+          mode={action}
+        />
+      )}
+    </section>
+  )
+}

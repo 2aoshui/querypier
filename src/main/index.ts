@@ -3,6 +3,7 @@ import { join, basename, extname, posix } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFile, writeFile, stat } from 'node:fs/promises'
 import { cpus, freemem, totalmem } from 'node:os'
+import { openTunnel, type Tunnel } from './tunnel'
 import { ProfileStore } from './store'
 import { openSsh, type SshSession } from './ssh'
 import { createWorker } from './worker'
@@ -48,22 +49,62 @@ function setup(win: BrowserWindow) {
   const send = (e: ShellEvent) => {
     if (!win.isDestroyed() && win.webContents.getURL() === origin) win.webContents.send('ssh', e)
   }
+  function confirmHost(p: Profile) {
+    return async (fingerprint: string) => {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        title: '确认 SSH 主机密钥',
+        message: '首次连接 ' + p.host + ':' + p.port,
+        detail: '请与服务器管理员核对以下主机指纹，确认一致后再信任。\n\n' + fingerprint,
+        buttons: ['取消', '信任并连接'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      return response === 1
+    }
+  }
+  const tunnels = new Map<string, Tunnel>()
+  const connecting = new Set<string>()
+  async function database(p: Profile, mode: 'connect' | 'test', sshPassword?: string) {
+    if (!p.sshId) return data.call<void>(mode, p)
+    const id = p.id
+    if (mode === 'connect' && (tunnels.has(id) || connecting.has(id)))
+      throw Error('该数据库已经连接或正在连接')
+    const gateway = store.resolve({ ...store.get(p.sshId), password: sshPassword })
+    if (mode === 'connect') connecting.add(id)
+    let tunnel: Tunnel | undefined
+    try {
+      tunnel = await openTunnel(p, gateway, {
+        dataDir: dir,
+        confirmHost: confirmHost(gateway),
+        onClose: (reason) => {
+          if (!tunnel || tunnels.get(id) !== tunnel) return
+          tunnels.delete(id)
+          void data.call('disconnect', id).catch(() => {})
+          send({ id, closed: reason })
+        },
+      })
+      await data.call<void>(mode, p, tunnel.path)
+      if (mode === 'connect') {
+        if (tunnel.failure()) {
+          await data.call('disconnect', id)
+          throw Error(tunnel.failure())
+        }
+        tunnels.set(id, tunnel)
+      }
+    } catch (e) {
+      tunnel?.close()
+      throw tunnel?.failure() ? Error(tunnel.failure()) : e
+    } finally {
+      if (mode === 'test') tunnel?.close()
+      else connecting.delete(id)
+    }
+  }
   async function ssh(p: Profile, test = false) {
     const id = p.id
     const client = await openSsh(p, {
       dataDir: dir,
-      async confirmHost(fingerprint) {
-        const { response } = await dialog.showMessageBox(win, {
-          type: 'question',
-          title: '确认 SSH 主机密钥',
-          message: '首次连接 ' + p.host + ':' + p.port,
-          detail: '请与服务器管理员核对以下主机指纹，确认一致后再信任。\n\n' + fingerprint,
-          buttons: ['取消', '信任并连接'],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        return response === 1
-      },
+      confirmHost: confirmHost(p),
       onData: (data) => send({ id, data }),
       onClose: (reason) => {
         if (!test && shells.get(id) === client) {
@@ -131,23 +172,33 @@ function setup(win: BrowserWindow) {
       }
       return path
     },
-    async test(profile) {
+    async test(profile, sshPassword) {
       checkPaths(profile)
       const p = store.resolve(profile)
       if (p.kind === 'ssh') return ssh(p, true)
-      await data.call('test', p)
+      await database(p, 'test', sshPassword)
     },
-    async connect(id, password) {
+    async connect(id, password, sshPassword) {
       const p = store.resolve({ ...store.get(id), password })
       if (p.kind === 'ssh') return ssh(p)
-      await data.call('connect', p)
+      await database(p, 'connect', sshPassword)
     },
     async disconnect(id) {
       const s = shells.get(id)
       shells.delete(id)
       if (s) s.close()
-      else await data.call('disconnect', id)
+      else
+        try {
+          await data.call('disconnect', id)
+        } finally {
+          tunnels.get(id)?.close()
+          tunnels.delete(id)
+        }
     },
+    browse: (id, options) => data.call('browse', id, options),
+    writeRow: (id, change) => data.call('writeRow', id, change),
+    redisEntry: (id, key) => data.call('redisEntry', id, key),
+    redisChange: (id, change) => data.call('redisChange', id, change),
     objects: (id) => data.call('objects', id),
     query: (id, q) => data.call('query', id, q),
     sync: (id, target, table, mode, fingerprint) => data.call('sync', id, target, table, mode, fingerprint),
@@ -230,8 +281,21 @@ function setup(win: BrowserWindow) {
     if (isDev && action === 'reload') win.reload()
     if (isDev && action === 'inspect') win.webContents.toggleDevTools()
   })
+  win.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      title: 'QueryPier',
+      message: '仍有查询尚未保存',
+      detail: '继续关闭或刷新窗口会丢失这些更改。可先返回编辑器，按 Ctrl+S 保存查询。',
+      buttons: ['继续编辑', '放弃更改'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (choice === 1) event.preventDefault()
+  })
   win.on('closed', () => {
     for (const s of shells.values()) s.close()
+    for (const link of tunnels.values()) link.close()
     void data.stop()
   })
 }

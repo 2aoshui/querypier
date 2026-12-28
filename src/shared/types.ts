@@ -11,6 +11,7 @@ export interface Profile {
   database: string
   tls: boolean
   keyFile?: string
+  sshId?: string
   group?: string
   saved?: boolean
 }
@@ -32,6 +33,53 @@ export interface SyncPlan {
   details: string[]
   changes: number
   fingerprint: string
+}
+export interface Field {
+  name: string
+  type: string
+  pk: number
+  notNull: boolean
+  defaultValue: Cell
+  generated: boolean
+  auto: boolean
+}
+export interface Browse {
+  table: string
+  offset: number
+  limit: number
+  sort?: string
+  desc?: boolean
+  search?: string
+  field?: string
+}
+export interface TablePage extends Grid {
+  fields: Field[]
+  revision: string
+  more: boolean
+  readonly?: string
+}
+export type WriteRow = {
+  table: string
+  revision: string
+} & (
+  | { op: 'insert'; fields: Record<string, Cell> }
+  | { op: 'update'; original: Cell[]; fields: Record<string, Cell> }
+  | { op: 'delete'; original: Cell[] }
+)
+export interface RedisEntry {
+  name: string
+  type: string
+  ttl: number
+  expiresAt?: number
+  value?: string
+  length?: number
+}
+export type RedisChange = {
+  name: string
+  expected?: RedisEntry
+  value?: string
+  ttl?: number
+  remove?: boolean
 }
 export interface RemoteFile {
   name: string
