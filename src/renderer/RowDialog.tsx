@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { ArrowRight, ArrowLeft, Check, KeyRound, LockKeyhole, Trash2, RotateCcw } from 'lucide-react'
 import type { Cell, TablePage, WriteRow, Profile } from '../shared/types'
+import { dbTarget } from './model'
 import { Modal, Engine } from './Dialogs'
 import { message, type Notify } from './model'
 
@@ -68,7 +69,7 @@ export function RowDialog({ profile, table, page, edit, close, saved, notify }: 
           : { ...base, op, original: original!, fields: values }
     wait(true)
     try {
-      await window.pier.writeRow(profile.id, change)
+      await window.pier.writeRow(dbTarget(profile), change)
       notify(table + ' · 已' + { insert: '新增', update: '更新', delete: '删除' }[op] + ' 1 条记录')
       saved()
     } catch (e) {

@@ -17,5 +17,7 @@ Thumbs.db
 *.p12
 *.pfx
 profiles.json
+connection-groups.json*
+ssh-commands.json*
 known_hosts*
 .local/

@@ -302,3 +302,89 @@ pre.plan {
     padding: 0 10px;
   }
 }
+.sync-path {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px minmax(0, 1fr);
+}
+.sync-path > div {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  justify-content: center;
+  align-items: center;
+  color: var(--muted);
+}
+.sync-path > div button {
+  background: var(--hover);
+  color: var(--accent);
+}
+.sync-endpoint {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  background: var(--bar);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  padding: 14px;
+}
+.sync-endpoint b,
+.sync-db {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sync-endpoint b {
+  color: var(--green);
+}
+.sync-endpoint:last-child b {
+  color: var(--blue);
+}
+.sync-endpoint b small {
+  margin-left: auto;
+}
+.sync-info {
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+.sync-info span:nth-child(even) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  user-select: text;
+}
+.sync-db select {
+  flex: 1;
+}
+.sync-db button {
+  padding: 6px;
+}
+dialog .sync-endpoint label {
+  gap: 4px;
+  font-size: 12px;
+}
+dialog .sync-endpoint select {
+  height: 32px;
+}
+dialog:has(.sync-path) fieldset {
+  gap: 11px;
+}
+dialog:has(.sync-path) .plan {
+  max-height: clamp(88px, calc(85vh - 592px), 210px);
+}
+.sync-endpoint select {
+  width: 100%;
+  min-width: 0;
+}
+.sync-endpoint b {
+  gap: 8px;
+}
+dialog:has(.sync-path) header {
+  margin-bottom: 12px;
+}

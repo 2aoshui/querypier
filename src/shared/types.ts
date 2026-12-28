@@ -17,13 +17,16 @@ export interface Profile {
 }
 
 export type Cell = string | number | null
+export type DbTarget = string | { id: string; database: string }
 export interface Grid {
+  database?: string
   columns: string[]
   rows: Cell[][]
   affected?: number
   truncated?: boolean
 }
 export interface DbObject {
+  active?: boolean
   name: string
   type: string
   columns?: { name: string; type: string; primary?: boolean }[]
@@ -40,10 +43,53 @@ export interface Field {
   pk: number
   notNull: boolean
   defaultValue: Cell
+  comment?: string
+  extra?: string
   generated: boolean
   auto: boolean
 }
+export type FilterOp =
+  | 'eq'
+  | 'ne'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'contains'
+  | 'excludes'
+  | 'starts'
+  | 'ends'
+  | 'between'
+  | 'null'
+  | 'notnull'
+export interface FilterRule {
+  field: string
+  op: FilterOp
+  value: string
+  end?: string
+}
+export type DesignChange =
+  | {
+      op: 'addColumn' | 'editColumn'
+      original?: string
+      name: string
+      type: string
+      notNull: boolean
+      defaultMode: 'none' | 'literal' | 'now'
+      value: string
+      comment: string
+    }
+  | { op: 'dropColumn'; original: string }
+  | { op: 'dropIndex'; original: string }
+  | { op: 'addIndex' | 'editIndex'; original?: string; name: string; columns: string[]; unique: boolean }
+export interface DesignPlan {
+  statements: string[]
+  fingerprint: string
+  warning?: string
+}
 export interface Browse {
+  rules?: FilterRule[]
+  combine?: 'all' | 'any'
   table: string
   offset: number
   limit: number
@@ -83,7 +129,54 @@ export type RedisChange = {
 }
 export interface RemoteFile {
   name: string
-  directory: boolean
+  type: 'directory' | 'file' | 'link' | 'special'
   size: number
   mtime: number
+  mode?: number
+}
+export type DirectoryListing = { path: string; files: RemoteFile[] }
+export type FileChange =
+  | { op: 'mkdir'; name: string }
+  | { op: 'rename'; file: RemoteFile; name: string }
+  | { op: 'delete'; file: RemoteFile }
+export interface QuickCommand {
+  id: string
+  group: string
+  name: string
+  text: string
+}
+export interface TransferRequest {
+  directory: string
+  direction: 'up' | 'down'
+  names: string[]
+  local?: string[]
+}
+export interface TransferReport {
+  saved: string[]
+  errors: string[]
+}
+
+export type GroupChange =
+  | { op: 'create'; path: string }
+  | { op: 'rename'; path: string; to: string }
+  | { op: 'delete'; path: string }
+  | { op: 'move'; id: string; to: string }
+
+export interface Usage {
+  cpu: number
+  ram: number
+  total: number
+  available: number
+  swap?: { total: number; free: number }
+  load?: number[]
+  uptime?: number
+  network?: { name: string; rx: number; tx: number }[]
+  disks: { path: string; free: number; total: number }[]
+}
+export interface TableDetails {
+  ddl: string
+  indexes: { name: string; columns: string[]; unique: boolean; locked?: boolean }[]
+  database: string
+  engine: string
+  error?: string
 }

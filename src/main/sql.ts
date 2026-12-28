@@ -1,13 +1,20 @@
+import { designTable } from './design'
+import type { TableDetails, DesignChange, DesignPlan } from '../shared/types'
+import { details } from './table-details'
 import { browseTable, writeTableRow } from './table'
 import type { Cell, DbObject, Grid, Profile, SyncPlan, Browse, TablePage, WriteRow } from '../shared/types'
 import { checkWritable, insertSql, isGenerated, MAX_ROWS, MySQL, SQLite, type Driver } from './sqlDriver'
 import { makePlan, syncBatch } from './sqlSync'
 
 export interface SqlSession {
+  tree(database?: string): Promise<DbObject[]>
+  select(database: string): Promise<void>
+  design(table: string, change: DesignChange, expected?: string): Promise<DesignPlan>
+  details(table: string): Promise<TableDetails>
   browse(options: Browse): Promise<TablePage>
   writeRow(change: WriteRow): Promise<void>
-  query(text: string): Promise<Grid>
-  objects(): Promise<DbObject[]>
+  query(text: string, unbound?: boolean): Promise<Grid>
+  objects(database?: string): Promise<DbObject[]>
   importRows(table: string, columns: string[], rows: Cell[][]): Promise<number>
   close(): Promise<void>
 }
@@ -41,6 +48,16 @@ class Session implements SqlSession {
     }
   }
 
+  design(table: string, change: DesignChange, expected?: string) {
+    return this.run(async (db) => {
+      await db.ensureReady()
+      const work = () => designTable(db, table, change, expected)
+      return expected !== undefined && db.kind === 'sqlite' ? transaction(db, work) : work()
+    })
+  }
+  details(table: string) {
+    return this.run((db) => details(db, table))
+  }
   browse(options: Browse) {
     return this.run((db) => browseTable(db, options))
   }
@@ -50,16 +67,36 @@ class Session implements SqlSession {
       await transaction(db, () => writeTableRow(db, change))
     })
   }
-  query(text: string) {
-    return this.run((db) => {
+  select(database: string) {
+    return this.run(async (db) => {
+      if (db.kind !== 'mysql' || !database) throw Error('请先选择 MySQL 数据库')
+      await db.select(database)
+    })
+  }
+  tree(database?: string) {
+    if (this.db.kind === 'mysql' && !database)
+      return this.run(async (db) => (db.kind === 'mysql' ? db.databases() : []))
+    return this.objects(database)
+  }
+  query(text: string, unbound?: boolean) {
+    return this.run(async (db) => {
       if (!text.trim() || text.includes('\0')) throw new Error('请输入有效的 SQL')
-      return db.query(text)
+      if (
+        unbound &&
+        db.kind === 'mysql' &&
+        !/^\s*(?:SHOW\s+DATABASES\b|USE\b|SELECT\s+VERSION\(\)\s*;?\s*$)/i.test(text) &&
+        (await db.currentDatabase())
+      )
+        throw Error('当前查询尚未绑定数据库，请在运行前选择数据库')
+      const grid = await db.query(text)
+      if (db.kind === 'mysql' && /^\s*USE\b/i.test(text)) grid.database = await db.currentDatabase()
+      return grid
     })
   }
 
-  objects(): Promise<DbObject[]> {
+  objects(database?: string): Promise<DbObject[]> {
     return this.run(async (db) =>
-      (await db.catalog()).map((table) => ({
+      (await (db.kind === 'mysql' ? db.catalog(database) : db.catalog())).map((table) => ({
         name: table.name,
         type: table.type,
         columns: table.columns.map((c) => ({ name: c.name, type: c.type, primary: c.pk > 0 })),
@@ -74,7 +111,7 @@ class Session implements SqlSession {
       if (!rows.length || rows.length > MAX_ROWS) throw new Error(`每次请导入 1 到 ${MAX_ROWS} 行`)
       if (rows.some((r) => r.length !== columns.length)) throw new Error('数据行与表头列数不一致')
       await db.ensureReady()
-      const target = (await db.catalog()).find((t) => t.name === table)
+      const target = (await db.catalog(undefined, table)).find((t) => t.name === table)
       checkWritable(target)
       for (const name of columns) {
         if (!target.columns.some((c) => c.name === name && !isGenerated(c))) {

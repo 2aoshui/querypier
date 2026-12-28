@@ -1,30 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import {
-  Activity,
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Eraser,
-  File,
-  Folder,
-  FolderOpen,
-  House,
-  LoaderCircle,
-  LockKeyhole,
-  Minus,
-  Plus,
-  RefreshCw,
-  Upload,
-} from 'lucide-react'
-import type { Profile, RemoteFile } from '../shared/types'
+import { Eraser, LockKeyhole, Minus, Plus, GripHorizontal } from 'lucide-react'
+import type { Profile } from '../shared/types'
+import { QuickBar, type DraftHandle } from './QuickBar'
+import { RemoteFiles } from './RemoteFiles'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
 interface Props {
   profile: Profile
+  sessions: Profile[]
   active: boolean
   notify: (message: string, error?: boolean) => void
 }
@@ -33,7 +19,7 @@ function reason(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-export function Terminal({ profile, active, notify }: Props) {
+export function Terminal({ profile, sessions, active, notify }: Props) {
   const { id } = profile
   const element = useRef<HTMLDivElement>(null)
   const terminal = useRef<XTerm | null>(null)
@@ -43,6 +29,9 @@ export function Terminal({ profile, active, notify }: Props) {
   const [failure, setFailure] = useState('')
   const [retry, setRetry] = useState(0)
   const [filesVisible, setFilesVisible] = useState(true)
+  const [ready, enable] = useState(false)
+  const [height, resize] = useState(37)
+  const draft = useRef<DraftHandle>(null)
 
   useEffect(() => {
     const host = element.current!
@@ -105,6 +94,7 @@ export function Terminal({ profile, active, notify }: Props) {
         .then(() => {
           if (disposed) return
           started = true
+          enable(true)
           if (term.cols !== cols || term.rows !== rows) window.pier.resize(id, term.cols, term.rows)
         })
         .catch((error) => {
@@ -138,7 +128,7 @@ export function Terminal({ profile, active, notify }: Props) {
         <span className="ssh-address">
           {profile.user}@{profile.host}:{profile.port}
         </span>
-        <LinuxMonitor key={id} id={id} active={active} notify={notify} />
+        <span className="ssh-indicator">{ready ? '已连接' : '连接中'}</span>
         <span className="ssh-divider" />
         <span className="ssh-dimensions">{dimensions}</span>
         <button title="缩小字号" disabled={fontSize <= 10} onClick={() => setFontSize(fontSize - 1)}>
@@ -178,222 +168,35 @@ export function Terminal({ profile, active, notify }: Props) {
           </div>
         )}
       </div>
+      <QuickBar id={id} ready={ready} active={active} sessions={sessions} notify={notify} draft={draft} />
+      {filesVisible && (
+        <div
+          className="file-splitter"
+          role="separator"
+          title="拖动调整文件区高度，双击复位"
+          onDoubleClick={() => resize(37)}
+          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+          onPointerMove={(e) => {
+            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+            const box = e.currentTarget.parentElement!.getBoundingClientRect()
+            resize(Math.max(22, Math.min(68, (100 * (box.bottom - e.clientY)) / box.height)))
+          }}
+        >
+          <GripHorizontal size={14} />
+        </div>
+      )}
       <RemoteFiles
         key={id}
         id={id}
         notify={notify}
         open={filesVisible}
+        height={height}
+        fill={(text) => draft.current?.fill(text)}
         toggle={() => {
           setFilesVisible(!filesVisible)
           terminal.current?.focus()
         }}
       />
     </div>
-  )
-}
-
-function LinuxMonitor({ id, active, notify }: Omit<Props, 'profile'> & { id: string }) {
-  const [enabled, setEnabled] = useState(false)
-  const [usage, setUsage] = useState<{ cpu: number; ram: number }>()
-  const alertUser = useRef(notify)
-  useEffect(() => {
-    alertUser.current = notify
-  }, [notify])
-  useEffect(() => {
-    if (!enabled || !active) return
-    let stopped = false
-    let timer: number | undefined
-    async function sample() {
-      try {
-        const current = await window.pier.monitor(id)
-        if (stopped) return
-        setUsage(current)
-        timer = window.setTimeout(sample, 5000)
-      } catch (error) {
-        if (stopped) return
-        setEnabled(false)
-        alertUser.current(reason(error), true)
-      }
-    }
-    void sample()
-    return () => {
-      stopped = true
-      window.clearTimeout(timer)
-    }
-  }, [active, enabled, id])
-  return (
-    <button
-      className="ssh-monitor"
-      aria-pressed={enabled}
-      title={enabled ? '停止远程监控' : '开启 Linux 远程监控，每 5 秒通过 SFTP 读取 CPU 和内存用量'}
-      onClick={() => {
-        setUsage(undefined)
-        setEnabled(!enabled)
-      }}
-    >
-      <Activity size={15} />
-      {!enabled ? '远程监控' : usage ? 'CPU ' + usage.cpu + '% · 内存 ' + usage.ram + '%' : '采样中…'}
-    </button>
-  )
-}
-
-function formatSize(bytes: number) {
-  if (!Number.isFinite(bytes)) return '—'
-  if (bytes < 1024) return bytes + ' B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const power = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return (bytes / 1024 ** power).toFixed(1) + ' ' + units[power]
-}
-
-function RemoteFiles({
-  id,
-  notify,
-  open,
-  toggle,
-}: {
-  id: string
-  notify: Props['notify']
-  open: boolean
-  toggle: () => void
-}) {
-  const [location, setLocation] = useState('')
-  const [entry, setEntry] = useState('')
-  const [files, setFiles] = useState<RemoteFile[]>([])
-  const [busy, setBusy] = useState('')
-  const [failure, setFailure] = useState('')
-  const mounted = useRef(false)
-  const list = useRef<HTMLDivElement>(null)
-
-  async function show(path: string) {
-    setBusy('正在读取目录')
-    setFailure('')
-    try {
-      const result = await window.pier.list(id, path)
-      if (!mounted.current) return
-      setLocation(result.path)
-      setEntry(result.path)
-      setFiles(result.files)
-      list.current?.scrollTo(0, 0)
-    } catch (error) {
-      setFailure(reason(error))
-    } finally {
-      setBusy('')
-    }
-  }
-  useEffect(() => {
-    mounted.current = true
-    const frame = requestAnimationFrame(() => void show('.'))
-    return () => {
-      mounted.current = false
-      cancelAnimationFrame(frame)
-    }
-  }, [id])
-
-  async function transfer(path: string, direction: 'up' | 'down') {
-    const uploading = direction === 'up'
-    setBusy(uploading ? '正在上传' : '正在下载')
-    try {
-      const saved = await window.pier.transfer(id, path, direction)
-      if (!saved) return
-      notify((uploading ? '已上传 ' : '已下载 ') + saved)
-      if (uploading && mounted.current) await show(location)
-    } catch (error) {
-      notify(reason(error), true)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const base = location.endsWith('/') ? location : location + '/'
-  const blocked = !!busy || !!failure || !location
-  return (
-    <section className={'ssh-files' + (open ? ' ssh-expanded' : '')}>
-      <div className="ssh-toolbar">
-        <button className="ssh-disclosure" onClick={toggle} aria-expanded={open}>
-          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          <FolderOpen size={15} /> SFTP
-        </button>
-        <span className="ssh-divider" />
-        {open ? (
-          <>
-            <button title="主目录" disabled={!!busy} onClick={() => show('.')}>
-              <House size={15} />
-            </button>
-            <button
-              title="上一级目录"
-              disabled={!!busy || !location || location === '/'}
-              onClick={() => show(base + '..')}
-            >
-              <ArrowUp size={15} />
-            </button>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault()
-                if (!busy) void show(entry || '.')
-              }}
-            >
-              <input
-                aria-label="远程路径"
-                placeholder="输入路径，回车打开目录"
-                value={entry}
-                disabled={!!busy}
-                onChange={(event) => setEntry(event.target.value)}
-              />
-            </form>
-            <button title="刷新" disabled={!!busy} onClick={() => show(location || '.')}>
-              <RefreshCw size={14} />
-            </button>
-            <button className="ssh-upload" disabled={blocked} onClick={() => transfer(location, 'up')}>
-              <Upload size={14} />
-              上传
-            </button>
-          </>
-        ) : (
-          <span className="ssh-collapsed-path">{busy || failure || location}</span>
-        )}
-      </div>
-      <div className="ssh-list" ref={list} hidden={!open}>
-        <div className="ssh-row ssh-heading">
-          <span>名称</span>
-          <span>大小</span>
-          <span>修改时间</span>
-          <span />
-        </div>
-        {busy || failure || files.length === 0 ? (
-          <div className="ssh-file-status" role="status">
-            {busy && <LoaderCircle className="ssh-spinner" size={15} />}
-            {busy || failure || '空目录'}
-            {failure && !busy && <button onClick={() => show(entry || '.')}>重试</button>}
-          </div>
-        ) : (
-          files.map((file) => {
-            const path = base + file.name
-            return (
-              <div key={file.name} className="ssh-row">
-                {file.directory ? (
-                  <button title={file.name} onClick={() => show(path)}>
-                    <Folder size={15} />
-                    <bdi>{file.name}</bdi>
-                  </button>
-                ) : (
-                  <span title={file.name}>
-                    <File size={15} />
-                    <bdi>{file.name}</bdi>
-                  </span>
-                )}
-                <span>{file.directory ? '—' : formatSize(file.size)}</span>
-                <span>{file.mtime ? new Date(file.mtime * 1000).toLocaleString('sv-SE') : '—'}</span>
-                {!file.directory && (
-                  <button title="下载文件" onClick={() => transfer(path, 'down')}>
-                    <Download size={14} />
-                    下载
-                  </button>
-                )}
-              </div>
-            )
-          })
-        )}
-      </div>
-    </section>
   )
 }

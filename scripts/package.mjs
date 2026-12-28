@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 const files = await packager({
   dir: '.',
-  out: 'release',
+  out: process.env.PIER_PACK_DIR || resolve('release', process.env.npm_package_version || 'local'),
   name: 'QueryPier',
   platform: 'win32',
   arch: 'x64',

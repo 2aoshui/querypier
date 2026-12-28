@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useRef, useEffect, type MouseEvent } from 'react'
 import {
   Cpu,
   MemoryStick,
@@ -18,9 +18,22 @@ import {
   Columns3,
   LoaderCircle,
   Monitor,
+  FolderPlus,
+  FolderInput,
+  Pencil,
+  Trash2,
+  MoreHorizontal,
+  Folder,
+  PlugZap,
+  ListCollapse,
+  ListTree,
 } from 'lucide-react'
 import { Engine } from './Dialogs'
-import { engines, isSql, type Objects, type Tab } from './model'
+import { GroupDialog, orderGroups, type GroupEdit } from './GroupDialog'
+import { ContextMenu, type MenuState } from './ContextMenu'
+import { message, type Notify } from './model'
+import type { GroupChange } from '../shared/types'
+import { schemaKey, engines, isSql, type Objects, type Tab } from './model'
 import type { Profile, DbObject } from '../shared/types'
 import { sampleIds } from '../shared/api'
 
@@ -124,7 +137,13 @@ interface Props {
   objects: Objects
   current?: Tab
   busy: string[]
-  add: () => void
+  paths: string[]
+  loadSchema: (id: string, database: string) => Promise<void>
+  openSchema: (profile: Profile, newQuery?: boolean) => void
+  reload: () => Promise<Profile[]>
+  notify: Notify
+  remove: (profile: Profile) => void
+  add: (path?: string) => void
   edit: (profile: Profile) => void
   connect: (profile: Profile, object?: DbObject) => void
   disconnect: (id: string) => void
@@ -137,22 +156,105 @@ export function Sidebar({
   current,
   busy,
   add,
+  paths,
+  reload,
+  notify,
+  remove,
+  loadSchema,
+  openSchema,
   edit,
   connect,
   disconnect,
   refresh,
 }: Props) {
   const [term, search] = useState('')
+  const tree = useRef<HTMLDivElement>(null)
+  const [searchClosed, setSearchClosed] = useState<string[]>([])
   const [collapsed, toggle] = useState<string[]>([])
+  const folded = term ? searchClosed : collapsed
+  function flipVisible(k: string) {
+    if (!term) return flip(k)
+    setSearchClosed((a) => (a.includes(k) ? a.filter((x) => x !== k) : [...a, k]))
+  }
   const flip = (key: string) => toggle((a) => (a.includes(key) ? a.filter((k) => k !== key) : [...a, key]))
   const matches = (input: string) => input.toLowerCase().includes(term.toLowerCase())
   const groups = Map.groupBy(profiles, (p) => p.group || '我的连接')
+  const [menu, setMenu] = useState<MenuState>()
+  const [dialog, show] = useState<GroupEdit>()
+  const [drag, highlight] = useState('')
+  const keys = paths.map((path) => 'group_' + path)
+  const create = (path = '') => show({ op: 'create', path })
+  async function change(action: GroupChange) {
+    await window.pier.changeGroup(action)
+    await reload()
+    const target = action.op === 'create' ? action.path : action.op === 'delete' ? '未分组' : action.to
+    toggle((a) =>
+      a.filter(
+        (k) =>
+          !k.startsWith('group_') || (k !== 'group_' + target && !('group_' + target).startsWith(k + '/')),
+      ),
+    )
+    search('')
+    notify(
+      { move: '已移动连接', rename: '已重命名分组', create: '已新建分组', delete: '已删除分组，连接已保留' }[
+        action.op
+      ],
+    )
+  }
+  function context(e: MouseEvent, path?: string, p?: Profile) {
+    e.preventDefault()
+    e.stopPropagation()
+    const on = p && online.includes(p.id),
+      sample = !!p && sampleIds.includes(p.id)
+    const base = [
+      { label: '新建连接', icon: Plus, run: () => add(path) },
+      { label: '新建分组', icon: FolderPlus, run: () => create() },
+    ]
+    const items: MenuState['items'] = p
+      ? [
+          { label: on ? '打开连接' : '连接', icon: PlugZap, run: () => connect(p) },
+          { label: '移动到分组', icon: FolderInput, run: () => show({ op: 'move', profile: p }) },
+          ...(on && p.kind !== 'ssh'
+            ? [{ label: '刷新对象', icon: RefreshCw, run: () => refresh(p.id) }]
+            : []),
+          ...(on ? [{ label: '断开连接', icon: Power, run: () => disconnect(p.id) }] : []),
+          ...(!sample
+            ? [
+                null,
+                { label: '编辑连接', disabled: on, icon: Pencil, run: () => edit(p) },
+                { label: '删除连接', icon: Trash2, danger: true, disabled: on, run: () => remove(p) },
+              ]
+            : []),
+        ]
+      : [
+          ...base,
+          ...(path
+            ? [
+                { label: '新建子分组', icon: Folder, run: () => create(path) },
+                { label: '重命名分组', icon: Pencil, run: () => show({ op: 'rename', path }) },
+              ]
+            : []),
+          null,
+          { label: '展开全部', icon: ListTree, run: () => (term ? setSearchClosed([]) : toggle([])) },
+          { label: '折叠全部', icon: ListCollapse, run: () => (term ? setSearchClosed(keys) : toggle(keys)) },
+          ...(path
+            ? [
+                null,
+                { label: '删除分组', icon: Trash2, danger: true, run: () => show({ op: 'delete', path }) },
+              ]
+            : []),
+        ]
+    setMenu({ x: e.clientX, y: e.clientY, title: p?.name || path || '连接管理', items })
+  }
   return (
     <aside>
       <div className="side-title">
         连接管理
         <div className="grow" />
-        <button className="mini-add" onClick={add} title="新建连接 (Ctrl+N)">
+        <button className="new-group" title="新建分组" onClick={() => create()}>
+          <FolderPlus size={16} />
+        </button>
+        <button className="mini-add" onClick={() => add()} title="新建连接 (Ctrl+N)">
           <Plus size={15} />
           新建连接
         </button>
@@ -163,50 +265,107 @@ export function Sidebar({
           aria-label="搜索连接或对象"
           placeholder="搜索连接或对象"
           value={term}
-          onChange={(e) => search(e.target.value)}
+          onChange={(e) => {
+            search(e.target.value)
+            setSearchClosed([])
+            if (tree.current) tree.current.scrollTop = 0
+          }}
         />
       </label>
-      <div className="tree">
-        {Array.from(groups).map(([name, list]) => {
+      <div className="tree" ref={tree} onContextMenu={(e) => context(e)}>
+        {orderGroups(paths).map((name) => {
+          const list = groups.get(name) || []
+          const parts = name.split('/')
+          if (parts.slice(1).some((_, i) => folded.includes('group_' + parts.slice(0, i + 1).join('/'))))
+            return null
+          const matching = (p: Profile, o: DbObject) =>
+            matches(o.name) ||
+            (p.kind === 'mysql' && objects[schemaKey(p.id, o.name)]?.some((t) => matches(t.name)))
           const children = list.filter(
             (p) =>
               matches(p.name + ' ' + engines[p.kind].label + ' ' + name) ||
-              (objects[p.id] || []).some((o) => matches(o.name)),
+              (objects[p.id] || []).some((o) => matching(p, o)),
           )
-          if (!children.length) return null
+          if (
+            term &&
+            !children.length &&
+            !matches(name) &&
+            !profiles.some(
+              (p) =>
+                p.group?.startsWith(name + '/') &&
+                (matches(p.group + ' ' + p.name + ' ' + engines[p.kind].label) ||
+                  (objects[p.id] || []).some((o) => matching(p, o))),
+            )
+          )
+            return null
           const key = 'group_' + name
           return (
-            <section key={name}>
-              <button className="group" onClick={() => flip(key)}>
-                {collapsed.includes(key) ? <ChevronRight /> : <ChevronDown />}
-                <FolderOpen />
-                {name}
-                <small>{children.length}</small>
-              </button>
-              {!collapsed.includes(key) &&
+            <section key={name} style={{ marginLeft: Math.min((parts.length - 1) * 13, 78) }}>
+              <div className="group-entry" onContextMenu={(e) => context(e, name)}>
+                <button
+                  className={'group' + (drag === name ? ' over' : '')}
+                  title={name}
+                  aria-expanded={!folded.includes(key)}
+                  onClick={() => flipVisible(key)}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes('application/x-querypier-profile')) {
+                      e.preventDefault()
+                      highlight(name)
+                    }
+                  }}
+                  onDragLeave={() => highlight('')}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    highlight('')
+                    const id = e.dataTransfer.getData('application/x-querypier-profile')
+                    if (profiles.some((p) => p.id === id && p.group !== name))
+                      void change({ op: 'move', id, to: name }).catch((error) => notify(message(error), true))
+                  }}
+                >
+                  {folded.includes(key) ? <ChevronRight /> : <ChevronDown />}
+                  {folded.includes(key) ? <Folder /> : <FolderOpen />}
+                  <span>{term ? parts.join(' / ') : parts.at(-1)}</span>
+                  <small>
+                    {profiles.filter((p) => p.group === name || p.group?.startsWith(name + '/')).length}
+                  </small>
+                </button>
+                <button title="分组管理" className="group-menu" onClick={(e) => context(e, name)}>
+                  <MoreHorizontal size={15} />
+                </button>
+              </div>
+              {!folded.includes(key) &&
                 children.map((p) => {
                   const id = p.id,
                     on = online.includes(id),
-                    show = on && !collapsed.includes(id),
+                    show = on && !folded.includes(id),
                     here = current?.profile.id === id
                   const content =
                     objects[id]?.filter(
-                      (o) => matches(o.name) || matches(p.name + ' ' + engines[p.kind].label + ' ' + name),
+                      (o) => matching(p, o) || matches(p.name + ' ' + engines[p.kind].label + ' ' + name),
                     ) || []
                   return (
                     <div className="connection" key={id}>
-                      <div className={'tree-row profile ' + (here ? 'here' : '')}>
+                      <div
+                        className={'tree-row profile ' + (here ? 'here' : '')}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-querypier-profile', p.id)
+                          e.dataTransfer.effectAllowed = 'move'
+                        }}
+                        onDragEnd={() => highlight('')}
+                        onContextMenu={(e) => context(e, name, p)}
+                      >
                         <button
                           className="toggle"
                           title={on ? '展开或折叠' : '连接'}
-                          onClick={() => (on ? flip(id) : connect(p))}
+                          onClick={() => (on ? flipVisible(id) : connect(p))}
                         >
                           {show && p.kind !== 'ssh' ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                         </button>
                         <button
                           className="link"
                           onClick={() => {
-                            if (collapsed.includes(id)) flip(id)
+                            if (folded.includes(id)) flipVisible(id)
                             connect(p)
                           }}
                           title={engines[p.kind].label + ' · ' + p.name}
@@ -245,16 +404,43 @@ export function Sidebar({
                       </div>
                       {show && p.kind !== 'ssh' && (
                         <div className="branch">
-                          {content.map((o) => (
-                            <Node
-                              p={p}
-                              o={o}
-                              key={o.name}
-                              selected={here && o.name === current?.object}
-                              open={() => connect(p, o)}
-                            />
-                          ))}
-                          {!content.length && <div className="no-objects">未找到对象</div>}
+                          {content.map((o) =>
+                            o.type === 'database' ? (
+                              <SchemaNode
+                                key={o.name}
+                                profile={p}
+                                db={o}
+                                contents={objects[schemaKey(id, o.name)]}
+                                current={here ? current : undefined}
+                                load={loadSchema}
+                                open={openSchema}
+                                connect={connect}
+                                filter={
+                                  matches(o.name) ||
+                                  matches(p.name + ' ' + engines[p.kind].label + ' ' + name)
+                                    ? ''
+                                    : term
+                                }
+                              />
+                            ) : (
+                              <Node
+                                p={p}
+                                o={o}
+                                key={o.name}
+                                selected={here && o.name === current?.object}
+                                open={() => connect(p, o)}
+                              />
+                            ),
+                          )}
+                          {!content.length && (
+                            <div className="no-objects">
+                              {!objects[id]
+                                ? '读取中…'
+                                : p.kind === 'mysql' && !term
+                                  ? '此账号没有可见数据库'
+                                  : '未找到对象'}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -265,6 +451,134 @@ export function Sidebar({
         })}
       </div>
       <Resources />
+      {menu && <ContextMenu menu={menu} close={() => setMenu(undefined)} />}
+      {dialog && (
+        <GroupDialog
+          action={dialog}
+          groups={paths}
+          profiles={profiles}
+          apply={change}
+          close={() => show(undefined)}
+        />
+      )}
     </aside>
+  )
+}
+
+function SchemaNode({
+  profile,
+  db,
+  contents,
+  current,
+  filter,
+  load,
+  open,
+  connect,
+}: {
+  profile: Profile
+  db: DbObject
+  contents?: DbObject[]
+  current?: Tab
+  filter: string
+  load: Props['loadSchema']
+  open: Props['openSchema']
+  connect: Props['connect']
+}) {
+  const [shown, toggle] = useState(!!db.active || current?.profile.database === db.name)
+  const [busy, wait] = useState(false)
+  const [err, report] = useState('')
+  const p = { ...profile, database: db.name }
+  const selected = current?.profile.database === db.name
+  const children = contents?.filter((o) => o.name.toLowerCase().includes(filter.toLowerCase()))
+  const [hiddenFilter, hideFilter] = useState(false)
+  useEffect(() => hideFilter(false), [filter])
+  const expanded = filter ? !hiddenFilter : shown
+  async function fetchList() {
+    report('')
+    wait(true)
+    try {
+      await load(profile.id, db.name)
+    } catch (e) {
+      report(message(e))
+    } finally {
+      wait(false)
+    }
+  }
+  function flip() {
+    if (filter) {
+      hideFilter(!hiddenFilter)
+      return
+    }
+    if (!shown) {
+      if (!contents && !busy) void fetchList()
+      open(p)
+    }
+    toggle(!shown)
+  }
+  useEffect(() => {
+    if (selected && !contents && !busy && !err && !db.active) void fetchList()
+  }, [selected, db.active])
+  return (
+    <div className="mysql-database">
+      <div className={'tree-row schema-line' + (selected ? ' in-use' : '')}>
+        <button className="link" aria-expanded={expanded} onClick={flip} title={db.name}>
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <Engine kind="mysql" size={14} />
+          <span>{db.name}</span>
+        </button>
+        {busy ? (
+          <LoaderCircle className="spin" size={12} />
+        ) : (
+          <>
+            <small>{filter ? children?.length : contents?.length}</small>
+            <div className="schema-actions">
+              <button
+                title="在此库新建查询"
+                onClick={() => {
+                  if (!contents) void fetchList()
+                  open(p, true)
+                }}
+              >
+                <Plus size={13} />
+              </button>
+              <button
+                title="刷新库"
+                onClick={() => {
+                  toggle(true)
+                  void fetchList()
+                }}
+              >
+                <RefreshCw size={12} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      {expanded && (
+        <div className="schema-branch">
+          {err ? (
+            <button className="no-objects error" title={err} onClick={fetchList}>
+              加载失败，点击重试
+            </button>
+          ) : !contents ? (
+            <button className="no-objects" onClick={fetchList} disabled={busy}>
+              {busy ? '正在读取…' : '读取表和视图'}
+            </button>
+          ) : !children?.length ? (
+            <div className="no-objects">{filter ? '没有匹配的表' : '无可见表或视图'}</div>
+          ) : (
+            children.map((o) => (
+              <Node
+                key={o.name}
+                p={p}
+                o={o}
+                selected={selected && current?.object === o.name}
+                open={() => connect(p, o)}
+              />
+            ))
+          )}
+        </div>
+      )}
+    </div>
   )
 }

@@ -1,10 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from 'electron'
-import { join, basename, extname, posix } from 'node:path'
+import { join, basename, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFile, writeFile, stat } from 'node:fs/promises'
 import { cpus, freemem, totalmem } from 'node:os'
 import { openTunnel, type Tunnel } from './tunnel'
-import { ProfileStore } from './store'
+import { ProfileStore, type Cipher } from './store'
+import { Groups, groupName } from './groups'
+import { CommandStore, sendLine } from './ssh-commands'
+import { TransferManager } from './ssh-transfers'
 import { openSsh, type SshSession } from './ssh'
 import { createWorker } from './worker'
 import { parseImport, serializeExport } from './files'
@@ -28,17 +31,20 @@ async function load(path: string, max: number) {
 }
 function setup(win: BrowserWindow) {
   const dir = app.getPath('userData')
-  const store = new ProfileStore(dir, {
+  const cipher: Cipher = {
     encrypt(value) {
       if (
         !safeStorage.isEncryptionAvailable() ||
         (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
       )
-        throw Error('系统加密存储不可用，请取消记住密码')
+        throw Error('系统加密存储不可用，无法保存密码或快捷指令')
       return safeStorage.encryptString(value).toString('base64')
     },
     decrypt: (value) => safeStorage.decryptString(Buffer.from(value, 'base64')),
-  })
+  }
+  const store = new ProfileStore(dir, cipher)
+  const commands = new CommandStore(dir, cipher)
+  const groups = new Groups(dir)
   const data = createWorker(dir)
   const shells = new Map<string, SshSession>()
   function shell(id: string) {
@@ -137,6 +143,19 @@ function setup(win: BrowserWindow) {
         filters: extensions ? [{ name: title, extensions }] : undefined,
       })
     ).filePath
+  const transfers = new TransferManager({
+    folder: async (title) =>
+      (await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }))
+        .filePaths[0],
+    save: (name) => destination('另存为新文件', name),
+    open: async () =>
+      (
+        await dialog.showOpenDialog(win, {
+          title: '选择上传文件',
+          properties: ['openFile', 'multiSelections'],
+        })
+      ).filePaths,
+  })
   const selected = new Set<string>()
   function checkPaths(p: Profile) {
     const old = store.list().find((s) => s.id === p.id)
@@ -147,14 +166,26 @@ function setup(win: BrowserWindow) {
   let previous = cpuTime()
   const api: Services = {
     async profiles() {
-      return store.list()
+      return groups.display(store.list())
+    },
+    async groups() {
+      return groups.paths(store.list())
+    },
+    async changeGroup(action) {
+      groups.change(store.list(), action)
     },
     async save(profile, remember) {
       checkPaths(profile)
-      return store.save(profile, remember)
+      const saved = store.save(
+        { ...profile, group: groupName(profile.group?.trim() || '我的连接') },
+        remember,
+      )
+      groups.forget(saved.id)
+      return saved
     },
     async remove(id) {
       store.remove(id)
+      groups.forget(id)
     },
     async chooseKey() {
       const path = await choose('选择 SSH 私钥')
@@ -195,6 +226,8 @@ function setup(win: BrowserWindow) {
           tunnels.delete(id)
         }
     },
+    design: (id, table, change, expected) => data.call('design', id, table, change, expected),
+    details: (id, table) => data.call('details', id, table),
     browse: (id, options) => data.call('browse', id, options),
     writeRow: (id, change) => data.call('writeRow', id, change),
     redisEntry: (id, key) => data.call('redisEntry', id, key),
@@ -243,22 +276,24 @@ function setup(win: BrowserWindow) {
     },
     start: (id, cols, rows) => shell(id).start(cols, rows),
     list: (id, path) => shell(id).list(path),
-    async transfer(id, path, direction) {
-      const s = shell(id)
-      if (direction === 'up') {
-        const local = await choose('选择上传文件')
-        if (local) {
-          await s.upload(local, posix.join(path, basename(local)))
-          return basename(local)
-        }
-      } else {
-        const local = await destination('另存为新文件', basename(path).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'))
-        if (local) {
-          await s.download(path, local)
-          return basename(local)
-        }
-      }
+    async quickCommands() {
+      return commands.list()
     },
+    async saveCommand(command) {
+      return commands.save(command)
+    },
+    async removeCommand(id) {
+      return commands.remove(id)
+    },
+    async sendLine(ids, text) {
+      sendLine(shells, ids, text)
+    },
+    changeFile: (id, path, change) => shell(id).changeFile(path, change),
+    localFiles: (id, folder) => transfers.list(shell(id), folder),
+    transfer: (id, job) =>
+      transfers.run(shell(id), job, (current, total, name) =>
+        send({ id, progress: { current, total, name } }),
+      ),
   }
   const valid = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
     e.sender === win.webContents && e.senderFrame === e.sender.mainFrame && e.senderFrame.url === origin

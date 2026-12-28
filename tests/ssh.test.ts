@@ -72,7 +72,7 @@ test('SFTP 二进制文件上传、列目录、下载与防覆盖', { timeout: 1
   await ssh.upload(local, remote)
   assert.deepEqual(await ssh.list('.'), {
     path: '/demo',
-    files: [{ name: '例子.bin', directory: false, mtime: 12345, size: payload.length }],
+    files: [{ name: '例子.bin', type: 'file', mode: 0o100600, mtime: 12345, size: payload.length }],
   })
   await assert.rejects(ssh.upload(local, remote), /重名/)
   await ssh.download(remote, dest)
@@ -88,8 +88,26 @@ test('Linux 监控只在请求后读取固定路径，复用并发及近期采�
   await assert.rejects(ssh.monitor(), /无法读取远程指标/)
   files.set('/proc/stat', Buffer.from('cpu  100 0 10 700 0 0 0 0 0 0\n'))
   files.set('/proc/meminfo', Buffer.from('MemTotal:  4000 kB\nMemFree:  500 kB\nMemAvailable:  1500 kB\n'))
-  const expected = { cpu: 20, ram: 63 }
+  files.set('/proc/uptime', Buffer.from('7240.25 3001.94'))
+  files.set('/proc/loadavg', Buffer.from('0.2 0.3 0.4 1/24 24'))
+  const expected = {
+    cpu: 20,
+    ram: 63,
+    total: 4096000,
+    available: 1536000,
+    swap: undefined,
+    disks: [],
+    network: [],
+    load: [0.2, 0.3, 0.4],
+    uptime: 7240.25,
+  }
   assert.deepEqual(await Promise.all([ssh.monitor(), ssh.monitor()]), [expected, expected])
   assert.deepEqual(await ssh.monitor(), expected)
-  assert.deepEqual(reads.sort(), ['/proc/meminfo', '/proc/stat', '/proc/stat'])
+  assert.deepEqual(reads.sort(), [
+    '/proc/loadavg',
+    '/proc/meminfo',
+    '/proc/stat',
+    '/proc/stat',
+    '/proc/uptime',
+  ])
 })

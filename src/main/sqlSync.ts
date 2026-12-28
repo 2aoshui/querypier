@@ -54,6 +54,10 @@ function definition(db: Driver, c: Column, inlinePk: boolean) {
   }
   const update = /on update current_timestamp(?:\(\d*\))?/i.exec(c.extra)
   if (update) parts.push(update[0])
+  if (db.kind === 'mysql' && c.comment) {
+    if (/[\\\0]/.test(c.comment)) throw Error('请手动处理含特殊字符的字段注释')
+    parts.push('COMMENT', "'" + c.comment.replaceAll("'", "''") + "'")
+  }
   return parts.filter(Boolean).join(' ')
 }
 

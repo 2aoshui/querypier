@@ -24,6 +24,10 @@ import {
 import type { Browse, DbObject, Profile, TablePage } from '../shared/types'
 import type { Ensure, Notify } from './model'
 import { message } from './model'
+import { dbTarget } from './model'
+import { TableTools, tools, type Tool } from './TableTools'
+import { Design } from './Design'
+import './design.css'
 import { Transfer } from './Dialogs'
 import { RowDialog, type Edit } from './RowDialog'
 import { CellDisplay, ExportMenu } from './Result'
@@ -56,6 +60,8 @@ export function TableBrowser({
   const [field, choose] = useState('')
   const [page, show] = useState<TablePage>()
   const [error, report] = useState('')
+  const [tool, openTool] = useState<Tool>()
+  const [hidden, hide] = useState<string[]>([])
   const [schema, toggle] = useState(false)
   const [busy, wait] = useState(false)
   const [active, select] = useState<number>()
@@ -74,7 +80,7 @@ export function TableBrowser({
     report('')
     select(undefined)
     try {
-      const data = await window.pier.browse(id, next)
+      const data = await window.pier.browse(dbTarget(profile), next)
       if (request !== seq.current) return
       if (!data.rows.length && next.offset > 0) return void load({ ...next, offset: 0 })
       setPrevious(next.offset ? history : [])
@@ -100,6 +106,8 @@ export function TableBrowser({
     void load({ ...options, offset: 0, search: filter, field })
   }
   function reset() {
+    openTool(undefined)
+    hide([])
     search('')
     choose('')
     void load({ table, offset: 0, limit: options.limit })
@@ -165,6 +173,23 @@ export function TableBrowser({
             <Trash2 />
             删除
           </button>
+          {page &&
+            (Object.keys(tools) as Tool[]).map((k) => {
+              const Icon = tools[k]
+              const count = k === '筛选' ? options.rules?.length : k === '列' ? hidden.length : 0
+              return (
+                <button
+                  key={k}
+                  aria-expanded={tool === k}
+                  className={tool === k || count || (k === '排序' && options.sort) ? 'picked' : ''}
+                  onClick={() => openTool(tool === k ? undefined : k)}
+                >
+                  <Icon />
+                  {k}
+                  {!!count && <small>{count}</small>}
+                </button>
+              )
+            })}
           <div className="grow" />
           <form
             className="table-search"
@@ -197,7 +222,19 @@ export function TableBrowser({
           </form>
         </div>
       )}
-      {page?.readonly && (
+      {!schema && page && tool && (
+        <TableTools
+          key={tool}
+          mode={tool}
+          options={options}
+          columns={page.columns}
+          apply={(changes) => void load({ ...options, ...changes, offset: 0 })}
+          hidden={hidden}
+          hide={hide}
+          busy={busy}
+        />
+      )}
+      {!schema && page?.readonly && (
         <div className="read-reason">
           <LockKeyhole size={13} />
           {page.readonly}
@@ -217,32 +254,17 @@ export function TableBrowser({
           加载中…
         </div>
       ) : schema ? (
-        <div className="grid-scroll">
-          <table className="schema-table">
-            <thead>
-              <tr>
-                {['#', '字段名', '数据类型', '主键顺序', '非空', '默认值', '属性'].map((x) => (
-                  <th key={x}>{x}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {page.fields.map((f, i) => (
-                <tr key={f.name}>
-                  <td className="ordinal">{i + 1}</td>
-                  <td>
-                    {!!f.pk && <KeyRound size={13} />} {f.name}
-                  </td>
-                  <td>{f.type || '—'}</td>
-                  <td>{f.pk || '—'}</td>
-                  <td>{f.notNull ? '是' : '否'}</td>
-                  <td>{f.defaultValue ?? '—'}</td>
-                  <td>{f.generated ? '生成列' : f.auto ? '自动编号' : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Design
+          profile={profile}
+          table={table}
+          page={page}
+          view={original?.type === 'view'}
+          notify={notify}
+          changed={() => {
+            reset()
+            void refresh(id)
+          }}
+        />
       ) : (
         <>
           <div className="grid-scroll table-data" ref={scroller}>
@@ -250,57 +272,70 @@ export function TableBrowser({
               <thead>
                 <tr>
                   <th className="ordinal">#</th>
-                  {page.fields.map((f) => (
-                    <th
-                      key={f.name}
-                      title={f.type}
-                      onClick={() =>
-                        void load({
-                          ...options,
-                          offset: 0,
-                          sort: f.name,
-                          desc: options.sort === f.name ? !options.desc : false,
-                        })
-                      }
-                    >
-                      <span>
-                        {!!f.pk && <KeyRound size={13} />}
-                        {f.name}
-                        {options.sort === f.name && (options.desc ? <ArrowDown /> : <ArrowUp />)}
-                      </span>
-                      <small>{f.type || '—'}</small>
-                    </th>
-                  ))}
+                  {page.fields.map((f) =>
+                    hidden.includes(f.name) ? null : (
+                      <th
+                        key={f.name}
+                        title={f.type}
+                        onClick={() =>
+                          void load({
+                            ...options,
+                            offset: 0,
+                            sort: f.name,
+                            desc: options.sort === f.name ? !options.desc : false,
+                          })
+                        }
+                      >
+                        <span>
+                          {!!f.pk && <KeyRound size={13} />}
+                          {f.name}
+                          {options.sort === f.name && (options.desc ? <ArrowDown /> : <ArrowUp />)}
+                        </span>
+                        <small>{f.type || '—'}</small>
+                      </th>
+                    ),
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {page.rows.map((row, i) => (
                   <tr key={i} onClick={() => select(i)} className={i === active ? 'active-row' : ''}>
                     <td className="ordinal">{options.offset + i + 1}</td>
-                    {row.map((value, j) => (
-                      <td
-                        key={j}
-                        title={String(value)}
-                        onDoubleClick={() => {
-                          if (canWrite && !page.fields.some((f, k) => f.pk && row[k] === null))
-                            open({ op: 'update', original: row, focus: j })
-                          else
-                            void navigator.clipboard
-                              .writeText(value == null ? '' : String(value))
-                              .then(() => notify('已复制'))
-                              .catch((e) => notify(message(e), true))
-                        }}
-                      >
-                        <CellDisplay value={value} name={page.columns[j]} />
-                      </td>
-                    ))}
+                    {row.map((value, j) =>
+                      hidden.includes(page.columns[j]) ? null : (
+                        <td
+                          key={j}
+                          title={String(value)}
+                          onDoubleClick={() => {
+                            if (canWrite && !page.fields.some((f, k) => f.pk && row[k] === null))
+                              open({ op: 'update', original: row, focus: j })
+                            else
+                              void navigator.clipboard
+                                .writeText(value == null ? '' : String(value))
+                                .then(() => notify('已复制'))
+                                .catch((e) => notify(message(e), true))
+                          }}
+                        >
+                          <CellDisplay value={value} name={page.columns[j]} />
+                        </td>
+                      ),
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
-            {!next && <div className="empty">{options.search ? '未找到匹配记录' : '表中暂无数据'}</div>}
+            {!next && (
+              <div className="empty">
+                {options.search || options.rules?.length ? '未找到匹配记录' : '表中暂无数据'}
+              </div>
+            )}
           </div>
           <div className="pagination">
+            {!!options.rules?.length && (
+              <span className="active-filter">
+                {options.rules.length} 条条件 · {options.combine === 'any' ? '任一满足' : '全部满足'}
+              </span>
+            )}
             {options.search && <span className="active-filter">筛选中 · {options.field || '全部字段'}</span>}
             <span>
               {next ? options.offset + 1 : 0} – {options.offset + next} 行

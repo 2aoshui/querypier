@@ -1,0 +1,294 @@
+.context-menu {
+  position: fixed;
+  z-index: 1100;
+  min-width: 196px;
+  max-width: min(330px, 90vw);
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  background: var(--bar);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow:
+    0 10px 30px #0004,
+    0 2px 5px #0002;
+  padding: 5px;
+  -webkit-app-region: no-drag;
+}
+.context-menu .context-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 6px 10px 9px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.app .context-menu button {
+  display: flex;
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 13px;
+  gap: 10px;
+  text-align: left;
+  justify-content: start;
+  align-items: center;
+}
+.context-menu button span {
+  flex: 1;
+}
+.context-menu svg {
+  color: var(--secondary);
+}
+.context-menu .context-danger,
+.context-menu .context-danger svg {
+  color: var(--red);
+}
+.app .context-menu button:enabled:hover,
+.app .context-menu button:focus-visible {
+  color: var(--text);
+  background: var(--focus);
+}
+.context-menu button:disabled {
+  opacity: 0.42;
+}
+.context-menu hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 4px 6px;
+}
+.app .context-menu button.context-danger:enabled:hover {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.tree button.group span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree button.group[aria-expanded='true'] svg:nth-child(2) {
+  color: var(--number);
+}
+.tree button.group[aria-expanded='false'] svg:nth-child(2) {
+  color: var(--muted);
+}
+.tree button.group.over {
+  background: var(--focus);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.group-entry {
+  position: relative;
+}
+.group-entry .group-menu {
+  display: none;
+  position: absolute;
+  right: 2px;
+  top: 4px;
+  padding: 4px;
+  background: var(--panel);
+}
+.group-entry:hover .group-menu,
+.group-entry:focus-within .group-menu {
+  display: flex;
+}
+.group-entry:hover small,
+.group-entry:focus-within small {
+  visibility: hidden;
+}
+.side-title button.new-group {
+  padding: 5px;
+  margin-right: 4px;
+  color: var(--secondary);
+}
+.close-list {
+  max-height: 36vh;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  margin: 12px 0 0;
+}
+.close-list div {
+  display: flex;
+  padding: 8px 12px;
+  gap: 15px;
+  align-items: center;
+}
+.close-list div span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.close-list div small {
+  color: var(--number);
+}
+dialog .danger-text {
+  color: var(--red);
+}
+.group-dialog .field-path {
+  word-break: break-all;
+  line-height: 1.5;
+}
+
+.schema-line {
+  gap: 4px;
+  height: 30px;
+  padding-left: 4px;
+}
+.schema-line .link {
+  gap: 4px;
+}
+.schema-line .link span {
+  font-size: 12px;
+}
+.schema-line.in-use .link {
+  color: var(--blue);
+}
+.schema-actions {
+  display: none;
+}
+.schema-line:hover .schema-actions {
+  display: flex;
+}
+.schema-line:hover small {
+  display: none;
+}
+.schema-actions button {
+  padding: 4px;
+}
+.schema-branch {
+  margin-left: 11px;
+  padding-left: 3px;
+  border-left: 1px solid var(--border);
+}
+.schema-branch .tree-row {
+  padding-left: 0;
+}
+.schema-branch .no-objects {
+  color: var(--muted);
+  padding: 5px 12px;
+  font-size: 12px;
+}
+
+.titlebar nav {
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+}
+.titlebar .tab-step {
+  padding-inline: 5px;
+}
+.tab-layout {
+  margin-left: 5px;
+}
+.tab-list {
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.tab-list .popup {
+  width: 305px;
+  max-height: 65vh;
+  overflow: auto;
+}
+.tab-list input {
+  padding: 8px 12px;
+  display: block;
+  width: 100%;
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  margin-bottom: 4px;
+}
+.tab-list .popup span,
+.tab-list .popup small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab-list .popup small {
+  max-width: 36%;
+  margin-left: auto;
+}
+.app.wrap-tabs {
+  grid-template-rows: auto minmax(0, 1fr) 26px;
+}
+.wrap-tabs .titlebar {
+  min-height: 46px;
+  align-items: flex-start;
+}
+.wrap-tabs .titlebar > .icon,
+.wrap-tabs .tab-list,
+.wrap-tabs .brand,
+.wrap-tabs .controls {
+  height: 45px;
+  display: flex;
+  align-items: center;
+}
+.wrap-tabs .controls button {
+  height: 100%;
+}
+.wrap-tabs nav {
+  height: auto;
+  max-height: 126px;
+  flex-wrap: wrap;
+  align-content: start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+.wrap-tabs .tab,
+.wrap-tabs .tab.active {
+  height: 42px;
+  margin: 0;
+  max-width: 100%;
+  border-bottom: 1px solid var(--border);
+}
+.wrap-tabs .tab button:first-child {
+  min-width: 0;
+}
+.wrap-tabs .tab button:last-child {
+  flex: none;
+}
+.tree {
+  --group-height: 33px;
+  --profile-height: 35px;
+  isolation: isolate;
+  scroll-padding-top: 100px;
+}
+.tree .group-entry,
+.tree .profile,
+.tree .schema-line {
+  position: sticky;
+  background: var(--panel);
+  border-radius: 0;
+}
+.tree .group-entry {
+  top: 0;
+  z-index: 4;
+  height: var(--group-height);
+}
+.tree .profile {
+  top: var(--group-height);
+  z-index: 3;
+  height: var(--profile-height);
+}
+.tree .schema-line {
+  top: calc(var(--group-height) + var(--profile-height));
+  z-index: 2;
+  margin-left: 27px;
+  background: var(--panel);
+  box-shadow: 0 1px var(--border);
+}
+.tree .profile:hover,
+.tree .schema-line:hover {
+  background: var(--hover);
+  border-radius: 5px;
+}
+.tree .schema-branch {
+  margin-left: 32px;
+}
+.tree .schema-branch .object {
+  margin-left: 4px;
+}
+.tree .schema-branch .column {
+  padding-left: 35px;
+}

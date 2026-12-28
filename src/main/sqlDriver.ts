@@ -23,6 +23,7 @@ export interface Column {
   defaultValue: Cell
   extra: string
   collation: string
+  comment?: string
 }
 
 export interface Table {
@@ -119,16 +120,16 @@ export class SQLite {
     return out.finish()
   }
 
-  async catalog(): Promise<Table[]> {
+  async catalog(_database?: string, only?: string): Promise<Table[]> {
     const rows = this.db
       .prepare(
         `SELECT s.name, s.type, x.name AS col, x.type AS decl, x.pk,
         x."notnull" AS required, x.dflt_value, x.hidden
       FROM main.sqlite_schema s LEFT JOIN pragma_table_xinfo(s.name, 'main') AS x
-      WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*'
+      WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*' AND (? IS NULL OR s.name=?)
       ORDER BY s.name, x.cid`,
       )
-      .all()
+      .all(only ?? null, only ?? null)
     const tables = new Map<string, Table>()
     for (const r of rows) {
       const name = String(r.name)
@@ -246,15 +247,39 @@ export class MySQL {
     })
   }
 
-  async catalog(): Promise<Table[]> {
-    const [rows] = await this.connection.promise().query<RowDataPacket[]>(`
+  selected = ''
+  async currentDatabase() {
+    const [rows] = await this.connection.promise().query<RowDataPacket[]>('SELECT DATABASE() AS db')
+    this.selected = String(rows[0].db ?? '')
+    return this.selected
+  }
+  async databases() {
+    const current = await this.currentDatabase()
+    const [rows] = await this.connection
+      .promise()
+      .query<RowDataPacket[]>({ sql: 'SHOW DATABASES', rowsAsArray: true })
+    return rows.map((row) => ({ name: String(row[0]), type: 'database', active: row[0] === current }))
+  }
+  async select(database: string) {
+    if ((await this.currentDatabase()) === database) return
+    await this.ensureReady()
+    await this.connection.promise().query('USE ' + quote(database))
+    this.selected = database
+  }
+  async catalog(database?: string, only?: string): Promise<Table[]> {
+    const schema = database ?? (await this.currentDatabase())
+    if (!schema) return []
+    const [rows] = await this.connection.promise().execute<RowDataPacket[]>(
+      `
       SELECT t.TABLE_NAME, t.TABLE_TYPE, t.ENGINE, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE,
-        c.COLUMN_DEFAULT, c.EXTRA, c.COLLATION_NAME, p.ORDINAL_POSITION AS pk
+        c.COLUMN_DEFAULT, c.EXTRA, c.COLUMN_COMMENT, c.COLLATION_NAME, p.ORDINAL_POSITION AS pk
       FROM INFORMATION_SCHEMA.TABLES t
       JOIN INFORMATION_SCHEMA.COLUMNS c ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
       LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE p ON p.TABLE_SCHEMA=t.TABLE_SCHEMA
         AND p.TABLE_NAME=t.TABLE_NAME AND p.COLUMN_NAME=c.COLUMN_NAME AND p.CONSTRAINT_NAME='PRIMARY'
-      WHERE t.TABLE_SCHEMA=DATABASE() ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION`)
+      WHERE t.TABLE_SCHEMA=? ${only !== undefined ? 'AND t.TABLE_NAME=?' : ''} ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION`,
+      only !== undefined ? [schema, only] : [schema],
+    )
     const tables = new Map<string, Table>()
     for (const r of rows) {
       const name = r.TABLE_NAME
@@ -272,6 +297,7 @@ export class MySQL {
         notNull: r.IS_NULLABLE === 'NO',
         defaultValue: r.COLUMN_DEFAULT,
         extra: r.EXTRA,
+        comment: r.COLUMN_COMMENT,
         collation: r.COLLATION_NAME ?? '',
       })
     }
@@ -319,7 +345,9 @@ export class MySQL {
 export type Driver = SQLite | MySQL
 
 export function tableRef(db: Driver, table: string) {
-  return (db.kind === 'sqlite' ? 'main.' : '') + quote(table)
+  // MySQL prepared statements retain the database used at prepare time. Qualify
+  // generated SQL so the statement cache cannot mix same-named tables across schemas.
+  return (db.kind === 'sqlite' ? 'main.' : quote(db.selected) + '.') + quote(table)
 }
 
 export function insertSql(db: Driver, table: string, columns: string[]) {

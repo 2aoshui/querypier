@@ -20,7 +20,7 @@ import {
 } from 'lucide-react'
 import type { DbObject, Kind, Profile, SyncPlan } from '../shared/types'
 import type { ImportData, SyncMode } from '../shared/api'
-import { engines, message, type Notify, type Ensure, gatewayFor } from './model'
+import { dbTarget, engines, message, type Notify, type Ensure, gatewayFor } from './model'
 
 export function Engine({ kind, size = 16 }: { kind: Kind; size?: number }) {
   const Icon = { mysql: Database, ssh: Server, redis: Layers, es: Search, sqlite: Database }[kind]
@@ -121,12 +121,14 @@ export function blank(kind: Kind): Profile {
 
 export function Connection({
   profiles,
+  groupPaths,
   initial,
   login,
   close,
   finish,
 }: {
   profiles: Profile[]
+  groupPaths: string[]
   initial: Profile
   login?: boolean
   close: () => void
@@ -202,7 +204,7 @@ export function Connection({
                   key={kind}
                   onClick={() => {
                     setSshPassword(undefined)
-                    set(blank(kind))
+                    set({ ...blank(kind), group: p.group })
                     report({ text: '', error: false })
                   }}
                 >
@@ -213,7 +215,7 @@ export function Connection({
             </div>
           )}
           {login ? (
-            <p className="endpoint">
+            <p className="sync-endpoint">
               <Engine kind={p.kind} />
               {p.user && p.user + '@'}
               {p.host}:{p.port}
@@ -231,7 +233,13 @@ export function Connection({
                 </label>
                 <label>
                   分组
+                  <datalist id="profile-groups">
+                    {groupPaths.map((g) => (
+                      <option key={g} value={g} />
+                    ))}
+                  </datalist>
                   <input
+                    list="profile-groups"
                     value={p.group || ''}
                     placeholder="我的连接"
                     onChange={(e) => edit({ group: e.target.value })}
@@ -433,11 +441,164 @@ type ToolProps = {
   ensure: Ensure
   online: string[]
 }
+type EndpointProps = {
+  side: '源' | '目标'
+  value?: Profile
+  options: Profile[]
+  profiles: Profile[]
+  online: string[]
+  ensure: Ensure
+  onChange: (p: Profile) => void
+}
+function Endpoint({ side, value: p, options, profiles, online, ensure, onChange }: EndpointProps) {
+  const [schemas, set] = useState<DbObject[]>([])
+  const [version, show] = useState('')
+  const [err, report] = useState('')
+  const [busy, wait] = useState(false)
+  const [cycle, bump] = useState(0)
+  const connected = !!p && online.includes(p.id)
+  const mysql = p?.kind === 'mysql'
+  const [pw, password] = useState('')
+  const [jump, change] = useState<string>()
+  const gateway = p && gatewayFor(p, profiles)
+  useEffect(() => {
+    let live = true
+    if (!p || !connected) return
+    const request = mysql ? window.pier.objects(p.id) : Promise.resolve([])
+    void request
+      .then((list) => {
+        if (live) set(list)
+      })
+      .catch((e) => {
+        if (live) report(message(e))
+      })
+    void window.pier
+      .query(p.id, mysql ? 'SELECT VERSION()' : 'SELECT sqlite_version()')
+      .then((grid) => {
+        if (live) show(String(grid.rows[0]?.[0] ?? ''))
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [p?.id, connected, cycle])
+  async function connect() {
+    if (!p) return
+    wait(true)
+    report('')
+    try {
+      await ensure(p, pw || undefined, jump)
+      password('')
+      change(undefined)
+    } catch (e) {
+      report(message(e))
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <section className="sync-endpoint">
+      <b>
+        <Database size={16} />
+        {side}数据库<small>{connected ? '已连接' : '未连接'}</small>
+      </b>
+      <label>
+        连接
+        <select
+          aria-label={side + '连接'}
+          value={p?.id || ''}
+          disabled={busy}
+          onChange={(e) => onChange(options.find((x) => x.id === e.target.value)!)}
+        >
+          {!p && (
+            <option disabled value="">
+              请选择连接
+            </option>
+          )}
+          {options.map((q) => (
+            <option key={q.id} value={q.id}>
+              {q.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {p && (
+        <>
+          <label>
+            数据库
+            <div className="sync-db">
+              <select
+                aria-label={side + '数据库'}
+                value={mysql ? p.database : 'main'}
+                disabled={!connected || !mysql}
+                onChange={(e) => onChange({ ...p, database: e.target.value })}
+              >
+                {mysql ? (
+                  <>
+                    <option value="" disabled>
+                      选择数据库
+                    </option>
+                    {p.database && !schemas.some((o) => o.name === p.database) && (
+                      <option>{p.database}</option>
+                    )}
+                    {schemas.map((o) => (
+                      <option key={o.name}>{o.name}</option>
+                    ))}
+                  </>
+                ) : (
+                  <option value="main">main</option>
+                )}
+              </select>
+              {connected && mysql && (
+                <button
+                  title="刷新数据库列表"
+                  onClick={() => {
+                    report('')
+                    bump((n) => n + 1)
+                  }}
+                >
+                  <RefreshCw size={14} />
+                </button>
+              )}
+            </div>
+          </label>
+          <div className="sync-info">
+            <span>类型</span>
+            <span>
+              {engines[p.kind].label} {version}
+            </span>
+            <span>{mysql ? '主机' : '文件'}</span>
+            <span title={mysql ? p.host : p.database}>{mysql ? p.host + ':' + p.port : p.database}</span>
+            <span>分组</span>
+            <span>{p.group || '未分组'}</span>
+            {gateway && (
+              <>
+                <span>跳板</span>
+                <span>{gateway.name}</span>
+              </>
+            )}
+          </div>
+          {!connected && mysql && !p.saved && <Password value={pw} onChange={password} />}
+          {!connected && gateway && !gateway.saved && (
+            <Password value={jump} onChange={change} phrase={!!gateway.keyFile} gateway />
+          )}
+          {!connected && mysql && (
+            <button disabled={busy} className="outline" onClick={connect}>
+              {busy ? '连接中…' : '连接并读取库列表'}
+            </button>
+          )}
+        </>
+      )}
+      {err && <p className="error">{err}</p>}
+    </section>
+  )
+}
+
 export function Transfer({
   mode: requested,
-  source,
+  source: initialSource,
   profiles,
-  tables,
+  tables: initialTables,
   table: initial,
   notify,
   refresh,
@@ -445,12 +606,16 @@ export function Transfer({
   online,
   close,
 }: ToolProps & { mode: SyncMode | 'import' }) {
-  const options = profiles.filter((p) => p.kind === source.kind && p.id !== source.id)
+  const [source, setSource] = useState(initialSource)
+  const [tables, setTables] = useState(initialTables)
+  const options = profiles.filter((p) => p.kind === source.kind)
   const available = tables.filter((t) => t.type === 'table')
   const [table, select] = useState(
     available.find((t) => t.name === initial)?.name || available[0]?.name || '',
   )
-  const [target, setTarget] = useState(options[0]?.id || '')
+  const [dest, setDest] = useState<Profile | undefined>(() =>
+    source.kind === 'mysql' ? { ...source, database: '' } : options.find((p) => p.id !== source.id),
+  )
   const [mode, setMode] = useState(requested)
   const [preview, plan] = useState<SyncPlan>()
   const [selection, setSelection] = useState<string[]>()
@@ -463,13 +628,54 @@ export function Transfer({
   const filtered = available.filter((t) => t.name.toLowerCase().includes(filter.toLowerCase()))
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
-  const [pw, password] = useState('')
   const [file, load] = useState<ImportData>()
   const [confirmed, confirm] = useState(false)
-  const dest = options.find((o) => o.id === target)
-  const [jumpPassword, jump] = useState<string>()
-  const gateway = dest && gatewayFor(dest, profiles)
   const importing = mode === 'import'
+  const mysql = source.kind === 'mysql'
+  const ready =
+    dest &&
+    (!mysql ||
+      !!(source.database && dest.database && online.includes(source.id) && online.includes(dest.id))) &&
+    (dest.id !== source.id || dest.database !== source.database)
+  const sourceOnline = online.includes(source.id)
+  const [reload, again] = useState(0)
+  useEffect(() => {
+    if (
+      importing ||
+      (!reload && source.id === initialSource.id && source.database === initialSource.database)
+    )
+      return
+    if (mysql && (!source.database || !sourceOnline)) return
+    let live = true
+    void (async () => {
+      try {
+        if (!sourceOnline) await ensure(source)
+        if (!live) return
+        const list = await window.pier.objects(dbTarget(source))
+        if (live) {
+          setTables(list)
+          const choices = list.filter((o) => o.type === 'table')
+          select(choices.find((o) => o.name === initial)?.name ?? choices[0]?.name ?? '')
+        }
+      } catch (e) {
+        if (live) report(message(e))
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [source.id, source.database, sourceOnline, reload])
+  function pick(next: Profile, target?: Profile) {
+    chooseTables()
+    search('')
+    if (next.id !== source.id || next.database !== source.database) {
+      setTables([])
+      select('')
+      setSource(next)
+      again((n) => n + 1)
+    }
+    setDest(target)
+  }
   function clear() {
     plan(undefined)
     report('')
@@ -491,21 +697,29 @@ export function Transfer({
     void perform(async () => {
       if (mode === 'import') {
         if (!file || !confirmed) return
-        const count = await window.pier.importRows(source.id, table, file)
+        const count = await window.pier.importRows(dbTarget(source), table, file)
         notify('已向 ' + table + ' 导入 ' + count + ' 行')
         return close()
       }
       if (!dest || (preview && (!confirmed || !preview.changes))) return
-      await ensure(dest, pw || undefined, jumpPassword)
-      const result = await window.pier.sync(source.id, target, selection ?? table, mode, preview?.fingerprint)
+      if (!ready) return
+      await ensure(source)
+      await ensure(dest)
+      const result = await window.pier.sync(
+        dbTarget(source),
+        dbTarget(dest),
+        selection ?? table,
+        mode,
+        preview?.fingerprint,
+      )
       if (!preview) return plan(result)
       notify('同步完成 · ' + result.summary)
       close()
-      await refresh(target)
+      await refresh(dest.id)
     })
   }
   return (
-    <Modal wide={multi} title={importing ? '导入数据' : '数据库同步'} close={close} busy={busy}>
+    <Modal wide={!importing} title={importing ? '导入数据' : '数据库同步'} close={close} busy={busy}>
       <fieldset disabled={busy}>
         {!importing && (
           <div className="segments">
@@ -524,14 +738,47 @@ export function Transfer({
             ))}
           </div>
         )}
-        <div className="two">
-          <label>
-            {importing ? '目标连接' : '源连接'}
-            <div className="field">
-              <Engine kind={source.kind} />
-              {source.name}
+        {!importing && (
+          <div className="sync-path">
+            <Endpoint
+              key={'from-' + source.id}
+              side="源"
+              value={source}
+              options={options}
+              profiles={profiles}
+              online={online}
+              ensure={ensure}
+              onChange={(value) => pick(value, dest)}
+            />
+            <div>
+              <ArrowRight />
+              <button title="交换源和目标" disabled={!dest} onClick={() => dest && pick(dest, source)}>
+                <ArrowLeftRight />
+              </button>
             </div>
-          </label>
+            <Endpoint
+              key={'to-' + dest?.id}
+              side="目标"
+              value={dest}
+              options={options}
+              profiles={profiles}
+              online={online}
+              ensure={ensure}
+              onChange={(value) => pick(source, value)}
+            />
+          </div>
+        )}
+        <div className={importing ? 'two' : ''}>
+          {importing && (
+            <label>
+              目标连接
+              <div className="field">
+                <Engine kind={source.kind} />
+                {source.name}
+                {mysql ? ' / ' + source.database : ''}
+              </div>
+            </label>
+          )}
           <label>
             {importing ? '目标表' : '源表与同名目标表'}
             <div className="table-pick">
@@ -648,34 +895,14 @@ export function Transfer({
           </>
         ) : (
           <>
-            <label>
-              目标连接
-              <select
-                value={target}
-                onChange={(e) => {
-                  clear()
-                  password('')
-                  jump(undefined)
-                  setTarget(e.target.value)
-                }}
-              >
-                {!options.length && (
-                  <option value="">请先创建另一个 {engines[source.kind].label} 连接</option>
-                )}
-                {options.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {p.host ? p.host + '/' : ''}
-                    {p.database || '未指定数据库'}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {dest && dest.kind !== 'sqlite' && !online.includes(target) && !dest.saved && (
-              <Password value={pw} onChange={password} />
-            )}
-            {gateway && <p>目标库通过 SSH 跳板「{gateway.name}」连接</p>}
-            {gateway && !gateway.saved && !online.includes(target) && (
-              <Password value={jumpPassword} onChange={jump} phrase={!!gateway.keyFile} gateway />
+            {!ready && (
+              <p className="design-warn">
+                {!dest
+                  ? '请创建另一个同类连接。'
+                  : dest?.id === source.id && dest?.database === source.database
+                    ? '源和目标不能是同一个数据库。'
+                    : '请连接并选择源数据库和目标数据库。'}
+              </p>
             )}
             <p>
               {mode === 'data'
@@ -696,7 +923,9 @@ export function Transfer({
         {(importing ? !!file : !!preview?.changes) && (
           <label className="agree">
             <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
-            确认写入 {importing ? source.name : dest?.name} / {multi ? selection.length + ' 张表' : table}
+            确认写入 {importing ? source.name : dest?.name}
+            {mysql ? ' / ' + (importing ? source.database : dest?.database) : ''} /{' '}
+            {multi ? selection.length + ' 张表' : table}
           </label>
         )}
         {err && <div className="error">{err}</div>}
@@ -714,7 +943,7 @@ export function Transfer({
             onClick={apply}
             disabled={
               (multi ? !selection.length : !table) ||
-              (importing ? !file || !confirmed : !dest || (!!preview && (!preview.changes || !confirmed)))
+              (importing ? !file || !confirmed : !ready || (!!preview && (!preview.changes || !confirmed)))
             }
           >
             {importing ? <Check /> : <ArrowLeftRight />}

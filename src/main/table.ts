@@ -17,7 +17,7 @@ function editable(table: Table) {
 }
 
 async function describe(db: Driver, name: string) {
-  const table = (await db.catalog()).find((t) => t.name === name)
+  const table = (await db.catalog(undefined, name)).find((t) => t.name === name)
   if (!table || !table.columns.length) throw Error('找不到这张表，请刷新对象列表')
   const keys = table.columns.filter((c) => c.pk).sort((a, b) => a.pk - b.pk)
   const fields: Field[] = table.columns.map((c) => ({
@@ -26,6 +26,8 @@ async function describe(db: Driver, name: string) {
     pk: c.pk,
     notNull: c.notNull,
     defaultValue: c.defaultValue,
+    comment: c.comment,
+    extra: c.extra,
     generated: isGenerated(c),
     auto:
       /auto_increment/i.test(c.extra) ||
@@ -49,6 +51,7 @@ export async function browseTable(db: Driver, opts: Browse): Promise<TablePage> 
     throw Error('字段已变化，请刷新表格')
   let sql = select
   const params: Cell[] = []
+  const where: string[] = []
   if (search) {
     if (search.length > 512) throw Error('筛选值最多 512 个字符')
     const pattern = '%' + search.replace(/[!%_]/g, (c) => '!' + c) + '%'
@@ -57,8 +60,51 @@ export async function browseTable(db: Driver, opts: Browse): Promise<TablePage> 
       params.push(pattern)
       return 'CAST(' + quote(c) + ' AS ' + cast + ") LIKE ? ESCAPE '!'"
     })
-    sql += ' WHERE ' + tests.join(' OR ')
+    where.push('(' + tests.join(' OR ') + ')')
   }
+  if (opts.rules?.length) {
+    if (!Array.isArray(opts.rules) || opts.rules.length > 32) throw Error('最多使用 32 条筛选条件')
+    const terms = opts.rules.map((rule) => {
+      if (!columns.includes(rule.field)) throw Error('筛选字段不存在，请刷新表格')
+      const col = quote(rule.field)
+      const op = rule.op
+      if (op === 'null' || op === 'notnull') return col + (op === 'null' ? ' IS NULL' : ' IS NOT NULL')
+      if (typeof rule.value !== 'string' || rule.value.length > 512) throw Error('请填写有效的筛选值')
+      if (op === 'between') {
+        if (typeof rule.end !== 'string' || !rule.end || rule.end.length > 512 || !rule.value)
+          throw Error('请填写区间两端的值')
+        params.push(rule.value, rule.end)
+        return col + ' BETWEEN ? AND ?'
+      }
+      if (['contains', 'excludes', 'starts', 'ends'].includes(op)) {
+        const val = rule.value.replace(/[!%_]/g, (c) => '!' + c)
+        params.push((op === 'starts' ? '' : '%') + val + (op === 'ends' ? '' : '%'))
+        return (
+          'CAST(' +
+          col +
+          ' AS ' +
+          (db.kind === 'mysql' ? 'CHAR' : 'TEXT') +
+          ')' +
+          (op === 'excludes' ? ' NOT' : '') +
+          " LIKE ? ESCAPE '!'"
+        )
+      }
+      const operators = new Map([
+        ['eq', '='],
+        ['ne', '<>'],
+        ['gt', '>'],
+        ['gte', '>='],
+        ['lt', '<'],
+        ['lte', '<='],
+      ])
+      const cmp = operators.get(op)
+      if (!cmp) throw Error('无效的筛选运算符')
+      params.push(rule.value)
+      return col + ' ' + cmp + ' ?'
+    })
+    where.push('(' + terms.join(opts.combine === 'any' ? ' OR ' : ' AND ') + ')')
+  }
+  if (where.length) sql += ' WHERE ' + where.join(' AND ')
   const order = [...(sort ? [sort] : []), ...keys.map((k) => k.name).filter((name) => name !== sort)]
   if (order.length)
     sql += ' ORDER BY ' + order.map((name) => quote(name) + (desc ? ' DESC' : ' ASC')).join(', ')

@@ -1,7 +1,9 @@
 import { createWriteStream } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
-import type { Client, FileEntryWithStats, SFTPWrapper } from 'ssh2'
+import { posix } from 'node:path'
+import type { Client, FileEntryWithStats, SFTPWrapper, Stats } from 'ssh2'
+import type { RemoteFile } from '../shared/types'
 import type { SshSession } from './ssh'
 
 export function request<T>(start: (done: (error: Error | null | undefined, result: T) => void) => void) {
@@ -38,7 +40,36 @@ export async function withSftp<T>(
   }
 }
 
-export function fileOperations(client: Client): Pick<SshSession, 'list' | 'upload' | 'download'> {
+export function leaf(value: string) {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value === '.' ||
+    value === '..' ||
+    /[/\\\x00-\x1f\x7f\uFFFD]/.test(value)
+  )
+    throw Error('文件名无效，请勿包含路径或控制字符')
+  return value
+}
+export function remotePath(dir: string, name: string) {
+  if (typeof dir !== 'string' || !dir.startsWith('/') || dir.includes('\0') || dir.split('/').includes('..'))
+    throw Error('无效的远程目录')
+  return posix.join(dir, leaf(name))
+}
+function entry(name: string, attrs: Stats): RemoteFile {
+  const type = attrs.isDirectory()
+    ? 'directory'
+    : attrs.isSymbolicLink()
+      ? 'link'
+      : attrs.isFile()
+        ? 'file'
+        : 'special'
+  return { name, type, size: attrs.size, mtime: attrs.mtime, mode: attrs.mode }
+}
+
+export function fileOperations(
+  client: Client,
+): Pick<SshSession, 'list' | 'changeFile' | 'upload' | 'download'> {
   return {
     list(path) {
       return withSftp(
@@ -50,19 +81,53 @@ export function fileOperations(client: Client): Pick<SshSession, 'list' | 'uploa
             .filter(
               ({ filename }) => filename && filename !== '.' && filename !== '..' && !/[\/\0]/.test(filename),
             )
-            .map(({ filename, attrs }) => ({
-              name: filename,
-              directory: attrs.isDirectory(),
-              size: attrs.size,
-              mtime: attrs.mtime,
-            }))
-            .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
+            .map(({ filename, attrs }) => entry(filename, attrs))
+            .sort(
+              (a, b) =>
+                Number(b.type === 'directory') - Number(a.type === 'directory') ||
+                a.name.localeCompare(b.name),
+            )
           return { path: absolute, files }
         },
         30000,
       )
     },
 
+    changeFile(dir, change) {
+      return withSftp(
+        client,
+        async (sftp) => {
+          if (change.op === 'mkdir') {
+            const path = remotePath(dir, change.name)
+            return request<void>((done) => sftp.mkdir(path, { mode: 0o755 }, done))
+          }
+          const old = change.file
+          const path = remotePath(dir, old.name)
+          const current = entry(old.name, await request<Stats>((done) => sftp.lstat(path, done)))
+          if (
+            old.type !== current.type ||
+            old.size !== current.size ||
+            old.mtime !== current.mtime ||
+            old.mode !== current.mode
+          )
+            throw Error('文件已变化，请刷新后重试')
+          if (current.type === 'special') throw Error('不支持修改特殊文件')
+          if (change.op === 'rename') {
+            const dest = remotePath(dir, change.name)
+            if (path === dest) throw Error('请填写新的名称')
+            // Standard SFTP v3 RENAME does not request POSIX overwrite semantics.
+            return request<void>((done) => sftp.rename(path, dest, done))
+          }
+          if (change.op !== 'delete') throw Error('无效的文件操作')
+          if (current.type === 'directory')
+            return request<void>((done) => sftp.rmdir(path, done)).catch((e) => {
+              throw Error('只能删除空目录，请检查目录内容和权限。' + e.message)
+            })
+          return request<void>((done) => sftp.unlink(path, done))
+        },
+        30000,
+      )
+    },
     upload(localPath, remotePath) {
       return withSftp(client, async (sftp) => {
         const file = await open(localPath, 'r')
@@ -85,6 +150,8 @@ export function fileOperations(client: Client): Pick<SshSession, 'list' | 'uploa
 
     download(remotePath, localPath) {
       return withSftp(client, async (sftp) => {
+        const info = await request<Stats>((done) => sftp.lstat(remotePath, done))
+        if (!info.isFile()) throw Error('仅支持下载普通文件')
         const handle = await request<Buffer>((done) => sftp.open(remotePath, 'r', done))
         const source = sftp.createReadStream(remotePath, { handle })
         const target = createWriteStream(localPath, { flags: 'wx', mode: 0o600 })

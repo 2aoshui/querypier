@@ -122,7 +122,7 @@ export function Editor({
         }),
       ),
     })
-  }, [objects, tab.id])
+  }, [objects, tab.id, tab.profile.kind])
   useEffect(() => {
     if (active) editor.current?.requestMeasure()
   }, [active])

@@ -66,3 +66,11 @@ export type Ensure = (profile: Profile, pw?: string, sshPassword?: string) => Pr
 export const gatewayFor = (p: Profile, profiles: Profile[]) =>
   profiles.find((g) => g.kind === 'ssh' && g.id === p.sshId)
 export type Objects = Record<string, DbObject[]>
+
+export function dbTarget(p: Profile) {
+  return p.kind === 'mysql' ? { id: p.id, database: p.database } : p.id
+}
+export const schemaKey = (id: string, db: string) => id + '::' + db
+export function objectList(items: Objects, p: Profile) {
+  return items[p.kind === 'mysql' ? schemaKey(p.id, p.database) : p.id]
+}

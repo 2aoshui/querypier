@@ -1,0 +1,152 @@
+.row-actions {
+  flex-wrap: wrap;
+}
+.row-actions svg,
+.query-tools svg,
+.design-buttons svg,
+.index-order svg {
+  width: 15px;
+  height: 15px;
+}
+.row-actions > button {
+  padding: 6px 8px;
+  gap: 5px;
+}
+.query-tools {
+  flex: none;
+  padding: 8px 14px;
+  background: var(--panel);
+  color: var(--secondary);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.rule-list {
+  max-height: min(24vh, 200px);
+  overflow: auto;
+}
+.query-tools input:not([type='checkbox']),
+.query-tools select {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 8px;
+  background: var(--input);
+  min-width: 0;
+  height: 29px;
+  color: var(--text);
+}
+.rule-actions,
+.rule-row,
+.visible-cols,
+.visible-cols label,
+.index-order > div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.rule-row {
+  padding-top: 7px;
+}
+.rule-row small {
+  width: 34px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.rule-row select:first-of-type {
+  width: 27%;
+}
+.rule-row select:nth-of-type(2) {
+  width: 118px;
+}
+.rule-row input {
+  flex: 1;
+}
+.query-tools :is(input, select):focus {
+  border-color: var(--accent);
+}
+.rule-actions select {
+  max-width: 34%;
+}
+.rule-actions button {
+  padding-block: 6px;
+}
+.visible-cols {
+  flex-wrap: wrap;
+  max-height: 22vh;
+  overflow: auto;
+  column-gap: 18px;
+}
+.visible-cols input {
+  accent-color: var(--brand);
+}
+.visible-cols label {
+  cursor: pointer;
+}
+.design-actions small,
+.row-actions small {
+  color: var(--muted);
+}
+.design-buttons button,
+.design-buttons span {
+  display: inline-flex;
+  gap: 5px;
+  padding: 5px 7px;
+  align-items: center;
+  font-size: 12px;
+}
+.schema-table .design-buttons button svg {
+  color: inherit;
+}
+.schema-table .design-buttons {
+  padding: 3px 8px;
+  position: sticky;
+  right: 0;
+  background: var(--panel);
+  box-shadow: -1px 0 var(--border);
+}
+.design-buttons span {
+  color: var(--muted);
+}
+.design-ddl,
+.design-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  font: 13px/1.8 var(--mono);
+  margin: 0;
+  padding: 18px;
+}
+.design-preview,
+.index-order > div {
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.design-preview {
+  color: var(--text);
+}
+.design-warn {
+  font-size: 13px;
+  color: var(--number);
+}
+dialog .design-check {
+  flex-direction: row;
+  align-items: center;
+}
+.index-order {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: auto;
+  max-height: 27vh;
+}
+.index-order > div {
+  padding: 4px 8px 4px 12px;
+}
+.index-order small {
+  color: var(--muted);
+  width: 22px;
+}
+.index-order button {
+  padding: 5px;
+}

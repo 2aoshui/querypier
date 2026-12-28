@@ -1,0 +1,70 @@
+.toolbar.query-actions,
+.toolbar.sql-context {
+  height: auto;
+  min-height: 43px;
+  padding: 5px 12px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.query-actions {
+  border-bottom: none;
+  padding-bottom: 0 !important;
+}
+.toolbar.sql-context {
+  padding-bottom: 9px;
+  gap: 8px;
+}
+.sql-context label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 32px;
+  min-width: 0;
+  width: clamp(119px, 25cqw, 260px);
+  border-radius: 5px;
+  background: var(--input);
+  border: 1px solid var(--line);
+  color: var(--green);
+}
+.sql-context label:focus-within {
+  border-color: var(--accent);
+}
+.sql-context select {
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12px;
+  height: 100%;
+  text-overflow: ellipsis;
+}
+.sql-context select:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.sql-context label > svg {
+  flex: none;
+}
+@container (max-width:740px) {
+  .query-actions button,
+  .toolbar.sql-context button,
+  .toolbar.view-tabs button {
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .toolbar i,
+  .sql-context kbd {
+    display: none;
+  }
+  .view-tabs {
+    flex-wrap: wrap;
+    min-height: 44px;
+    height: auto;
+    padding: 6px;
+  }
+  .toolbar.sql-context {
+    gap: 4px;
+  }
+}

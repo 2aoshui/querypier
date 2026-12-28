@@ -3,6 +3,10 @@ import type { Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import {
   Play,
+  FilePlus2,
+  CodeXml,
+  Route,
+  Database,
   History,
   FileUp,
   FolderOpen,
@@ -21,13 +25,19 @@ import {
 import { RedisDialog } from './RedisDialog'
 import { IndexInfo } from './IndexInfo'
 import { Result } from './Result'
-import { Modal, Transfer, Engine } from './Dialogs'
+import './query.css'
+import { Modal, Transfer, Engine, Connection } from './Dialogs'
 import { Editor } from './Editor'
-import { isSql, message, type Tab, type Notify, type Ensure } from './model'
+import { dbTarget, gatewayFor, isSql, message, type Tab, type Notify, type Ensure } from './model'
 import type { DbObject, Grid, Profile } from '../shared/types'
 
 type Props = {
   tab: Tab
+  switchProfile: (p: Profile) => void
+  newQuery: () => void
+  schemas: DbObject[]
+  chooseDatabase: (value: string) => void
+  savers: Map<string, () => Promise<boolean>>
   closing: boolean
   finishClose: (confirmed: boolean) => void
   markDirty: (value: boolean) => void
@@ -51,6 +61,11 @@ function requiresConfirmation(p: Profile, statement: string) {
 }
 export function Workbench({
   tab,
+  savers,
+  schemas,
+  chooseDatabase,
+  switchProfile,
+  newQuery,
   closing,
   finishClose,
   markDirty,
@@ -72,6 +87,8 @@ export function Workbench({
   const [height, setHeight] = useState(32)
   const [history, record] = useState<string[]>([])
   const [modal, open] = useState<'history' | 'schema' | 'import' | 'data' | 'confirm' | 'redis' | 'es'>()
+  const [login, ask] = useState<Profile>()
+  const [snippets, list] = useState(false)
   const [pending, stage] = useState('')
   const [sync, menu] = useState(false)
   const editor = useRef<EditorView | null>(null)
@@ -104,7 +121,8 @@ export function Workbench({
     report('')
     show(undefined)
     try {
-      const grid = await window.pier.query(p.id, q)
+      const grid = await window.pier.query(dbTarget(p), q)
+      if (grid.database) chooseDatabase(grid.database)
       time(Math.round(performance.now() - start))
       show(grid)
       if (!relational && requiresConfirmation(p, q)) void refresh(p.id)
@@ -117,11 +135,41 @@ export function Workbench({
       record((old) => [q, ...old.filter((t) => t !== q)].slice(0, 40))
     }
   }
-  function run() {
+  async function changeTarget(next: Profile, password?: string, sshPassword?: string) {
+    wait(true)
+    try {
+      await ensure(next, password, sshPassword)
+      switchProfile(next)
+      ask(undefined)
+      show(undefined)
+      report('')
+      bump((n) => n + 1)
+    } finally {
+      wait(false)
+    }
+  }
+  function chooseConnection(id: string) {
+    const next = profiles.find((x) => x.id === id)
+    if (!next) return
+    const jump = gatewayFor(next, profiles)
+    if (!online.includes(id) && next.kind !== 'sqlite' && (!next.saved || (jump && !jump.saved))) ask(next)
+    else void changeTarget(next).catch((e) => notify(message(e), true))
+  }
+  function snippet(sql: string) {
+    const view = editor.current!
+    view.dispatch(view.state.replaceSelection(sql))
+    view.focus()
+    list(false)
+  }
+  function run(explain = false) {
     if (busy || tab.detached) return
     const { from, to } = editor.current!.state.selection.main
     const q = (to > from ? text().slice(from, to) : text()).trim()
     if (!q) return notify('请输入查询内容', true)
+    if (explain) {
+      if (!/^(SELECT|WITH)\b/i.test(q)) return notify('请选择一条 SELECT 或 WITH 查询查看执行计划', true)
+      return void execute((p.kind === 'mysql' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN ') + q)
+    }
     if (requiresConfirmation(p, q)) {
       stage(q)
       open('confirm')
@@ -150,8 +198,14 @@ export function Workbench({
       notify(message(e), true)
     }
   }
+  useEffect(() => {
+    savers.set(tab.id, () => save())
+    return () => {
+      savers.delete(tab.id)
+    }
+  }, [savers, tab.id, saving])
   async function save(close = false) {
-    if (saving || !editor.current) return
+    if (saving || !editor.current) return false
     setSaving(true)
     setSaveError('')
     const doc = editor.current.state.doc
@@ -161,6 +215,7 @@ export function Workbench({
         changed(editor.current.state.doc)
         notify('查询已保存')
         if (close && !modified.current) finishClose(true)
+        return !modified.current
       }
     } catch (e) {
       if (close) setSaveError(message(e))
@@ -168,6 +223,7 @@ export function Workbench({
     } finally {
       setSaving(false)
     }
+    return false
   }
   async function load() {
     try {
@@ -177,23 +233,43 @@ export function Workbench({
       notify(message(e), true)
     }
   }
+  const runButton = (
+    <button
+      className="primary run"
+      title="执行选中内容或全部文本 (Ctrl+Enter)"
+      onClick={() => run()}
+      disabled={busy || tab.detached}
+    >
+      {busy ? <LoaderCircle className="spin" /> : <Play size={14} fill="currentColor" />}运行{' '}
+      <kbd>Ctrl ↵</kbd>
+    </button>
+  )
   return (
     <>
+      {login && (
+        <Connection
+          profiles={profiles}
+          groupPaths={[]}
+          initial={login}
+          login
+          close={() => ask(undefined)}
+          finish={(next, _go, pw, sp) => changeTarget(next, pw, sp)}
+        />
+      )}
       {tab.detached && (
         <div className="read-reason">
           连接已断开。草稿仍可编辑、复制或另存为文件。请重新连接后在新标签中执行。
         </div>
       )}
-      <div className="toolbar">
-        <button
-          className="primary run"
-          title="执行选中内容或全部文本 (Ctrl+Enter)"
-          onClick={run}
-          disabled={busy || tab.detached}
-        >
-          {busy ? <LoaderCircle className="spin" /> : <Play size={14} fill="currentColor" />}运行{' '}
-          <kbd>Ctrl ↵</kbd>
-        </button>
+      <div className={relational ? 'toolbar query-actions' : 'toolbar'}>
+        {relational ? (
+          <button onClick={newQuery} disabled={tab.detached}>
+            <FilePlus2 />
+            新建查询
+          </button>
+        ) : (
+          runButton
+        )}
         {p.kind !== 'redis' && (
           <button title="格式化" onClick={format}>
             <AlignLeft />
@@ -204,9 +280,43 @@ export function Workbench({
         <button className="icon" title="打开查询文件" onClick={load}>
           <FolderOpen />
         </button>
-        <button className="icon" title="另存为 (Ctrl+S)" disabled={saving} onClick={() => save()}>
+        <button title="另存为 (Ctrl+S)" disabled={saving} onClick={() => save()}>
           <Save />
+          {relational && '保存'}
         </button>
+        {relational && (
+          <div
+            className="relative"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) list(false)
+            }}
+          >
+            <button onClick={() => list(!snippets)}>
+              <CodeXml />
+              片段
+              <ChevronDown size={12} />
+            </button>
+            {snippets && (
+              <div className="popup">
+                {Object.entries({
+                  '查询前 100 行': 'SELECT * FROM table_name LIMIT 100;',
+                  统计行数: 'SELECT COUNT(*) AS total FROM table_name;',
+                  分组统计:
+                    'SELECT column_name, COUNT(*) AS total\nFROM table_name\nGROUP BY column_name\nORDER BY total DESC;',
+                  查看表清单:
+                    p.kind === 'mysql'
+                      ? 'SHOW TABLES;'
+                      : "SELECT name FROM sqlite_schema WHERE type = 'table';",
+                  数据库版本: p.kind === 'mysql' ? 'SELECT VERSION();' : 'SELECT sqlite_version();',
+                }).map(([label, sql]) => (
+                  <button key={label} onClick={() => snippet(sql)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <button title="本标签的查询历史" onClick={() => open('history')}>
           <History />
           历史
@@ -271,11 +381,67 @@ export function Workbench({
             <i />
           </>
         )}
-        <span className="db-label" title={p.name}>
-          <Engine kind={p.kind} size={14} />
-          {p.kind === 'sqlite' && p.id.startsWith('pier-') ? p.database : p.name}
-        </span>
+        {!relational && (
+          <span className="db-label" title={p.name}>
+            <Engine kind={p.kind} size={14} />
+            {p.name}
+          </span>
+        )}
       </div>
+      {relational && (
+        <div className="toolbar sql-context">
+          <label>
+            <Engine kind={p.kind} size={15} />
+            <select
+              aria-label="当前连接"
+              title={p.name}
+              value={p.id}
+              disabled={busy || tab.detached}
+              onChange={(e) => chooseConnection(e.target.value)}
+            >
+              {profiles.filter(isSql).map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name} · {o.kind === 'mysql' ? 'MySQL' : 'SQLite'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <Database size={15} />
+            <select
+              aria-label="当前数据库"
+              title={p.database || '选择数据库'}
+              value={p.kind === 'mysql' ? p.database : 'main'}
+              disabled={busy || !!tab.detached || p.kind === 'sqlite'}
+              onChange={(e) => {
+                chooseDatabase(e.target.value)
+                show(undefined)
+                report('')
+                bump((n) => n + 1)
+              }}
+            >
+              {p.kind === 'mysql' ? (
+                <>
+                  <option disabled value="">
+                    选择数据库
+                  </option>
+                  {schemas.map((o) => (
+                    <option key={o.name}>{o.name}</option>
+                  ))}
+                </>
+              ) : (
+                <option value="main">main</option>
+              )}
+            </select>
+          </label>
+          <i />
+          {runButton}
+          <button title="查看执行计划" onClick={() => run(true)} disabled={busy || tab.detached}>
+            <Route />
+            解释
+          </button>
+        </div>
+      )}
       <div className="split" ref={container}>
         <div className="editor-shell" style={{ height: height + '%' }}>
           <Editor
@@ -389,7 +555,12 @@ export function Workbench({
       ) : modal === 'confirm' ? (
         <Modal title="确认执行" close={() => open(undefined)}>
           <p>
-            以下操作可能修改 <b>{p.name}</b> 中的数据或会话状态。请核对语句和目标连接。
+            以下操作可能修改{' '}
+            <b>
+              {p.name}
+              {p.kind === 'mysql' && p.database ? ' / ' + p.database : ''}
+            </b>{' '}
+            中的数据或会话状态。请核对语句和目标连接。
           </p>
           <pre className="plan">{pending}</pre>
           <footer>

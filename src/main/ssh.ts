@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Client, type ClientChannel, type HostVerifier } from 'ssh2'
-import type { Profile, RemoteFile } from '../shared/types'
+import type { Profile, FileChange, DirectoryListing, Usage } from '../shared/types'
 import { fileOperations } from './ssh-files'
 import { linuxMonitor } from './ssh-monitor'
 
@@ -16,10 +16,12 @@ export interface SshOptions {
 export interface SshSession {
   database(host: string, port: number): Promise<ClientChannel>
   start(cols: number, rows: number): Promise<void>
+  writable(): boolean
   write(text: string): void
   resize(cols: number, rows: number): void
-  monitor(): Promise<{ cpu: number; ram: number }>
-  list(path: string): Promise<{ path: string; files: RemoteFile[] }>
+  monitor(): Promise<Usage>
+  list(path: string): Promise<DirectoryListing>
+  changeFile(directory: string, change: FileChange): Promise<void>
   upload(localPath: string, remotePath: string): Promise<void>
   download(remotePath: string, localPath: string): Promise<void>
   close(): void
@@ -167,6 +169,7 @@ export async function openSsh(profile: Profile, options: SshOptions): Promise<Ss
       })
       return opening
     },
+    writable: () => !closed && !!shell?.writable,
     write(text) {
       if (!closed && shell?.writable) shell.write(text)
     },

@@ -3,11 +3,12 @@ import { openSql, syncSql, type SqlSession } from './sql'
 import { openNoSql, type NoSqlSession } from './nosql'
 import { demoPath, seed } from './demo'
 import { sampleIds, type SyncMode } from '../shared/api'
-import type { Profile, Grid, Browse, WriteRow, RedisChange } from '../shared/types'
+import type { DesignChange, Profile, DbTarget, Grid, Browse, WriteRow, RedisChange } from '../shared/types'
 
 const dir = workerData.dir as string
 seed(dir)
 const sessions = new Map<string, SqlSession | NoSqlSession>()
+const siblingSessions = new Map<string, (database: string) => Promise<SqlSession>>()
 function session(id: string) {
   const s = sessions.get(id)
   if (!s) throw Error('连接已关闭，请重新连接')
@@ -36,19 +37,30 @@ const handlers = {
     await s.close()
   },
   async connect(p: Profile, pipe?: string) {
-    if (!sessions.has(p.id)) sessions.set(p.id, await open(p, pipe))
+    if (!sessions.has(p.id)) {
+      sessions.set(p.id, await open(p, pipe))
+      if (p.kind === 'mysql') siblingSessions.set(p.id, (database) => openSql({ ...p, database }, '', pipe))
+    }
   },
   async disconnect(id: string) {
     const s = sessions.get(id)
     sessions.delete(id)
+    siblingSessions.delete(id)
     await s?.close()
   },
+  design: (id: string, table: string, change: DesignChange, expected?: string) =>
+    sql(id).design(table, change, expected),
+  details: (id: string, table: string) => sql(id).details(table),
   browse: (id: string, options: Browse) => sql(id).browse(options),
   writeRow: (id: string, change: WriteRow) => sql(id).writeRow(change),
   redisEntry: (id: string, key: string) => redis(id).entry(key),
   redisChange: (id: string, change: RedisChange) => redis(id).change(change),
-  objects: (id: string) => session(id).objects(),
-  query: (id: string, q: string) => session(id).query(q),
+  objects: (id: string, schema?: string) => {
+    const instance = session(id)
+    return 'tree' in instance ? instance.tree(schema) : instance.objects()
+  },
+  query: (id: string, q: string, unbound?: boolean) =>
+    unbound ? sql(id).query(q, true) : session(id).query(q),
   sync: (id: string, target: string, table: string | string[], mode: SyncMode, fingerprint?: string) =>
     syncSql(sql(id), sql(target), table, mode, fingerprint),
   importRows: (id: string, table: string, grid: Grid) => sql(id).importRows(table, grid.columns, grid.rows),
@@ -59,14 +71,48 @@ const pending = new Map<string, Promise<void>>()
 parentPort!.on(
   'message',
   ({ seq, method, args }: { seq: number; method: keyof typeof handlers; args: any[] }) => {
-    const keys =
+    const targets: DbTarget[] =
       method === 'test'
         ? []
         : method === 'sync'
           ? args.slice(0, 2)
           : [method === 'connect' ? args[0].id : args[0]]
+    const keys = targets.map((target) => (typeof target === 'string' ? target : target.id))
     const next = Promise.all(keys.map((id) => pending.get(id))).then(async () => {
       try {
+        // Scope schema selection and the following operation to the same connection queue slot.
+        // Expanding a schema reads its metadata without changing the interactive session.
+        if (method === 'sync' && keys[0] === keys[1]) {
+          const [from, to] = targets
+          const sibling = siblingSessions.get(keys[0])
+          if (
+            !sibling ||
+            typeof from === 'string' ||
+            typeof to === 'string' ||
+            !from.database ||
+            !to.database ||
+            from.database === to.database
+          )
+            throw Error('请选择两个不同的数据库')
+          const source = sql(from.id)
+          await source.select(from.database)
+          const target = await sibling(to.database)
+          try {
+            const result = await syncSql(source, target, args[2], args[3], args[4])
+            parentPort!.postMessage({ seq, result })
+          } finally {
+            await target.close().catch(() => {})
+          }
+          return
+        }
+        for (const [i, target] of targets.entries()) {
+          if (typeof target === 'string') continue
+          args[i] = target.id
+          if (method === 'objects') args.push(target.database)
+          else if (target.database) await sql(target.id).select(target.database)
+          else if (method === 'query') args.push(true)
+          else throw Error('请先选择 MySQL 数据库')
+        }
         const result = await Reflect.apply(handlers[method], null, args)
         parentPort!.postMessage({ seq, result })
       } catch (e) {
