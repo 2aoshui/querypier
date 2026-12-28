@@ -86,7 +86,34 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-export function pickInstallerAsset(assets: ReleaseAsset[], arch: string): ReleaseAsset | undefined {
+export function pickInstallerAsset(
+  assets: ReleaseAsset[],
+  arch: string,
+  platform: NodeJS.Platform = 'win32',
+): ReleaseAsset | undefined {
+  const archTokens = arch === 'arm64' ? ['arm64', 'aarch64'] : ['x64', 'amd64', 'win64']
+  const hasArch = (name: string) => archTokens.some((token) => name.toLowerCase().includes(token))
+
+  if (platform === 'darwin') {
+    const macAssets = assets.filter(
+      (a) =>
+        typeof a.name === 'string' &&
+        typeof a.browser_download_url === 'string' &&
+        /\.(dmg|zip)$/i.test(a.name) &&
+        !/blockmap|windows|win32/i.test(a.name),
+    )
+    const dmgs = macAssets.filter((a) => /\.dmg$/i.test(a.name))
+    const zips = macAssets.filter((a) => /\.zip$/i.test(a.name) && /mac|darwin|osx/i.test(a.name))
+    return (
+      dmgs.find((a) => hasArch(a.name)) ??
+      dmgs[0] ??
+      zips.find((a) => hasArch(a.name)) ??
+      zips[0]
+    )
+  }
+
+  if (platform !== 'win32') return undefined
+
   const exeAssets = assets.filter(
     (a) =>
       typeof a.name === 'string' &&
@@ -95,8 +122,6 @@ export function pickInstallerAsset(assets: ReleaseAsset[], arch: string): Releas
       !/uninst|blockmap/i.test(a.name),
   )
   if (exeAssets.length === 0) return undefined
-  const archTokens = arch === 'arm64' ? ['arm64', 'aarch64'] : ['x64', 'amd64', 'win64']
-  const hasArch = (name: string) => archTokens.some((token) => name.toLowerCase().includes(token))
   const isSetup = (name: string) => /setup|installer/i.test(name)
   return (
     exeAssets.find((a) => isSetup(a.name) && hasArch(a.name)) ??
@@ -390,7 +415,7 @@ export class AppUpdater {
       }
 
       const assets = Array.isArray(release.assets) ? release.assets : []
-      const installer = this.platform === 'win32' ? pickInstallerAsset(assets, this.arch) : undefined
+      const installer = pickInstallerAsset(assets, this.arch, this.platform)
       this.assetUrl = installer?.browser_download_url
         ? this.assertSafeUrl(installer.browser_download_url).toString()
         : undefined
@@ -415,7 +440,7 @@ export class AppUpdater {
         }
       }
 
-      const canAutoInstall = Boolean(installer && this.platform === 'win32')
+      const canAutoInstall = Boolean(installer && (this.platform === 'win32' || this.platform === 'darwin'))
       return this.emit({
         status: downloadedPath ? 'downloaded' : 'available',
         latestVersion,
@@ -611,7 +636,10 @@ export class AppUpdater {
   getInstallCommand(): { path: string; args: string[] } {
     const filePath = this.state.downloadedPath
     if (!filePath || !existsSync(filePath)) throw Error('未找到已下载的安装包，请重新下载')
-    if (this.platform !== 'win32') throw Error('自动安装仅支持 Windows，请手动打开发布页更新')
+    if (this.platform === 'darwin') {
+      return { path: 'open', args: [filePath] }
+    }
+    if (this.platform !== 'win32') throw Error('当前平台暂不支持自动安装，请手动打开发布页更新')
     // Installed NSIS builds upgrade silently in place and auto-relaunch via --force-run;
     // portable builds open the interactive setup wizard so the user can choose an install path.
     const args = this.isInstalledBuild ? ['/S', '--updated', '--force-run'] : ['--updated']

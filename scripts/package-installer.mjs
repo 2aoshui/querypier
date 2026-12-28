@@ -14,7 +14,7 @@ if (!existsSync(prepackaged)) {
 
 const outDir = resolve(packRoot, 'installer')
 const artifacts = await build({
-  targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64),
+  targets: Platform.WINDOWS.createTarget(['nsis', 'zip'], Arch.x64),
   prepackaged,
   publish: 'never',
   config: {

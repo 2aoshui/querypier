@@ -30,9 +30,14 @@ test('pickInstallerAsset chooses matching architecture setup executable', () => 
     { name: 'QueryPier_0.5.0_x64-setup.exe.blockmap', browser_download_url: 'https://github.com/b', size: 10 },
     { name: 'QueryPier_0.5.0_arm64-setup.exe', browser_download_url: 'https://github.com/c', size: 10 },
     { name: 'QueryPier_0.5.0_x64-setup.exe', browser_download_url: 'https://github.com/d', size: 10 },
+    { name: 'QueryPier_0.5.0_mac_arm64.dmg', browser_download_url: 'https://github.com/e', size: 10 },
+    { name: 'QueryPier_0.5.0_mac_x64.dmg', browser_download_url: 'https://github.com/f', size: 10 },
+    { name: 'QueryPier_0.5.0_mac_arm64.zip', browser_download_url: 'https://github.com/g', size: 10 },
   ]
-  assert.equal(pickInstallerAsset(assets, 'x64')?.name, 'QueryPier_0.5.0_x64-setup.exe')
-  assert.equal(pickInstallerAsset(assets, 'arm64')?.name, 'QueryPier_0.5.0_arm64-setup.exe')
+  assert.equal(pickInstallerAsset(assets, 'x64', 'win32')?.name, 'QueryPier_0.5.0_x64-setup.exe')
+  assert.equal(pickInstallerAsset(assets, 'arm64', 'win32')?.name, 'QueryPier_0.5.0_arm64-setup.exe')
+  assert.equal(pickInstallerAsset(assets, 'arm64', 'darwin')?.name, 'QueryPier_0.5.0_mac_arm64.dmg')
+  assert.equal(pickInstallerAsset(assets, 'x64', 'darwin')?.name, 'QueryPier_0.5.0_mac_x64.dmg')
 })
 
 test('extractExpectedDigest parses SHA256SUMS and latest.yml formats', () => {

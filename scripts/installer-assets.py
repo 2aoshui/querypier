@@ -173,17 +173,28 @@ def draw_hexagon_mark(
     layer = Image.new("RGBA", (pad, pad), (0, 0, 0, 0))
     layer.paste(grad, (0, 0), mask)
 
-    # Subtle inner highlight on top facets
+    # Subtle inner highlight on top facets (alpha-composited so it never punches through opacity)
     ld = ImageDraw.Draw(layer)
     if stroke_color is not None:
-        ld.line(local_poly + [local_poly[0]], fill=stroke_color, width=max(1, int(round(1.15 * s))), joint="curve")
-    else:
-        ld.line(
-            [local_poly[0], local_poly[1], local_poly[2]],
-            fill=(255, 255, 255, 76),
-            width=max(1, int(round(1.0 * s))),
+        stroke_layer = Image.new("RGBA", (pad, pad), (0, 0, 0, 0))
+        ImageDraw.Draw(stroke_layer).line(
+            local_poly + [local_poly[0]],
+            fill=stroke_color,
+            width=max(1, int(round(1.15 * s))),
             joint="curve",
         )
+        layer.alpha_composite(stroke_layer)
+    else:
+        hl_layer = Image.new("RGBA", (pad, pad), (0, 0, 0, 0))
+        ImageDraw.Draw(hl_layer).line(
+            [local_poly[0], local_poly[1], local_poly[2]],
+            fill=(255, 255, 255, 68),
+            width=max(1, int(round(0.9 * s))),
+            joint="curve",
+        )
+        hl_clipped = Image.new("RGBA", (pad, pad), (0, 0, 0, 0))
+        hl_clipped.paste(hl_layer, (0, 0), mask)
+        layer.alpha_composite(hl_clipped)
 
     # Draw crisp >_ prompt with round caps
     pw = max(2, int(round(2.85 * s)))
@@ -520,6 +531,45 @@ def draw_header(mode: str) -> Image.Image:
     return canvas.resize((150, 57), Image.Resampling.LANCZOS).convert("RGB")
 
 
+def draw_app_icon() -> Image.Image:
+    """Draw a crisp 1024x1024 PNG icon for macOS (.icns auto-conversion by electron-builder)."""
+    size = 1024
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    # Apple HIG macOS squircle-like rounded background with subtle inner border
+    margin = 100
+    box = (margin, margin, size - margin, size - margin)
+    bg = make_vertical_gradient(
+        size,
+        size,
+        [
+            (0.0, (28, 31, 44)),
+            (0.55, (23, 25, 37)),
+            (1.0, (36, 26, 66)),
+        ],
+    )
+    add_radial_glow(bg, (size * 0.50, size * 0.36), size * 0.56, (128, 101, 237), 190)
+    add_radial_glow(bg, (size * 0.25, size * 0.80), size * 0.42, (84, 209, 171), 85)
+
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(box, radius=186, fill=255)
+    canvas.paste(bg, (0, 0), mask)
+
+    draw.rounded_rectangle(box, radius=186, outline=(120, 104, 186, 145), width=6)
+
+    draw_hexagon_mark(
+        canvas,
+        cx=size * 0.50,
+        cy=size * 0.50,
+        size=540,
+        grad_start=(168, 146, 255),
+        grad_end=(90, 57, 212),
+        shadow_color=(86, 56, 204, 130),
+    )
+    return canvas
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     outputs = {
@@ -533,6 +583,11 @@ def main() -> None:
         # Save as standard 24-bit uncompressed Windows BMP (BITMAPINFOHEADER)
         img.save(dest, format="BMP")
         print(f"Wrote {dest.relative_to(ROOT)} ({img.width}x{img.height}, {img.mode}, {dest.stat().st_size} bytes)")
+
+    icon_dest = OUT_DIR / "icon.png"
+    icon = draw_app_icon()
+    icon.save(icon_dest, format="PNG")
+    print(f"Wrote {icon_dest.relative_to(ROOT)} ({icon.width}x{icon.height}, {icon.mode}, {icon_dest.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
