@@ -1,0 +1,52 @@
+{
+  "name": "querypier",
+  "productName": "QueryPier",
+  "version": "0.1.0",
+  "description": "SSH, SFTP and database workbench for local desktops",
+  "private": true,
+  "main": "dist/main.cjs",
+  "scripts": {
+    "start": "npm run build && electron .",
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs && vite build",
+    "check": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "smoke": "npm run build && node scripts/smoke.mjs && tsx scripts/ssh-smoke.ts",
+    "pack:win": "npm run build && node scripts/package.mjs"
+  },
+  "dependencies": {
+    "csv-parse": "^7.0.3",
+    "csv-stringify": "^6.9.0",
+    "mysql2": "^3.27.0",
+    "redis": "^6.4.0",
+    "ssh2": "^2.0.0"
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@electron/packager": "^20.3.1",
+    "@lezer/highlight": "^1.2.5",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ssh2": "^1.15.6",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "electron": "^44.13.3",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.96.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sql-formatter": "^15.10.1",
+    "tsx": "^4.23.16",
+    "typescript": "5.9",
+    "vite": "^7.3.8"
+  }
+}

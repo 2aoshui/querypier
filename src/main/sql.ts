@@ -1,0 +1,134 @@
+import type { Cell, DbObject, Grid, Profile, SyncPlan } from '../shared/types'
+import { checkWritable, insertSql, isGenerated, MAX_ROWS, MySQL, SQLite, type Driver } from './sqlDriver'
+import { makePlan } from './sqlSync'
+
+export interface SqlSession {
+  query(text: string): Promise<Grid>
+  objects(): Promise<DbObject[]>
+  importRows(table: string, columns: string[], rows: Cell[][]): Promise<number>
+  close(): Promise<void>
+}
+
+async function transaction<T>(db: Driver, fn: () => Promise<T>): Promise<T> {
+  await db.execute(db.kind === 'sqlite' ? 'BEGIN IMMEDIATE' : 'START TRANSACTION')
+  try {
+    const result = await fn()
+    await db.execute('COMMIT')
+    return result
+  } catch (error) {
+    await db.execute('ROLLBACK').catch(() => {})
+    throw error
+  }
+}
+
+// One operation exclusively owns the session until its transaction completes.
+class Session implements SqlSession {
+  private busy = false
+  private closed = false
+  constructor(readonly db: Driver) {}
+
+  async run<T>(fn: (db: Driver) => Promise<T>) {
+    if (this.closed) throw new Error('连接已关闭')
+    if (this.busy) throw new Error('连接正在执行其他操作，请稍后重试')
+    this.busy = true
+    try {
+      return await fn(this.db)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  query(text: string) {
+    return this.run((db) => {
+      if (!text.trim() || text.includes('\0')) throw new Error('请输入有效的 SQL')
+      return db.query(text)
+    })
+  }
+
+  objects(): Promise<DbObject[]> {
+    return this.run(async (db) =>
+      (await db.catalog()).map((table) => ({
+        name: table.name,
+        type: table.type,
+        columns: table.columns.map((c) => ({ name: c.name, type: c.type, primary: c.pk > 0 })),
+      })),
+    )
+  }
+
+  importRows(table: string, columns: string[], rows: Cell[][]) {
+    return this.run(async (db) => {
+      if (!columns.length || new Set(columns).size !== columns.length)
+        throw new Error('请提供非空且不重复的列名')
+      if (!rows.length || rows.length > MAX_ROWS) throw new Error(`每次请导入 1 到 ${MAX_ROWS} 行`)
+      if (rows.some((r) => r.length !== columns.length)) throw new Error('数据行与表头列数不一致')
+      await db.ensureReady()
+      const target = (await db.catalog()).find((t) => t.name === table)
+      checkWritable(target)
+      for (const name of columns) {
+        if (!target.columns.some((c) => c.name === name && !isGenerated(c))) {
+          throw new Error(`目标表中不存在该可写字段：${name}`)
+        }
+      }
+      const sql = insertSql(db, table, columns)
+      return transaction(db, async () => {
+        for (const row of rows) await db.execute(sql, row)
+        return rows.length
+      })
+    })
+  }
+
+  async close() {
+    if (!this.closed) {
+      this.closed = true
+      await this.db.close()
+    }
+  }
+}
+
+export async function openSql(profile: Profile, sqlitePath: string): Promise<SqlSession> {
+  if (profile.kind === 'sqlite') return new Session(new SQLite(sqlitePath))
+  if (profile.kind !== 'mysql') throw new Error('请选择 MySQL 或 SQLite 连接')
+  const db = new MySQL(profile)
+  try {
+    await db.connect()
+    return new Session(db)
+  } catch (error) {
+    await db.close()
+    if (error instanceof Error && /allowPublicKeyRetrieval/.test(error.message)) {
+      throw new Error('MySQL 认证需要可信连接。请启用 TLS，并使用与服务器证书匹配的主机名')
+    }
+    throw error
+  }
+}
+
+export async function syncSql(
+  source: SqlSession,
+  target: SqlSession,
+  table: string,
+  mode: 'schema' | 'data',
+  fingerprint?: string,
+): Promise<SyncPlan> {
+  if (!(source instanceof Session && target instanceof Session) || source === target)
+    throw new Error('请选择两个不同的连接')
+  if (mode !== 'schema' && mode !== 'data') throw new Error('无效的同步类型')
+  return source.run((src) =>
+    target.run(async (dst) => {
+      if (src.kind !== dst.kind) throw new Error('只能在相同类型的数据库之间同步')
+      await Promise.all([src.ensureReady(), dst.ensureReady()])
+      const from = await src.identity()
+      const to = await dst.identity()
+      if (from === to) throw new Error('源库与目标库不能相同')
+      const apply = fingerprint !== undefined
+      const work = async () => {
+        const { plan, execute } = await makePlan(src, dst, table, mode, apply, [from, to])
+        if (apply) {
+          if (!fingerprint || fingerprint !== plan.fingerprint) throw new Error('同步内容已变化，请重新预览')
+          await execute()
+        }
+        return plan
+      }
+      // MySQL DDL implicitly commits. A schema plan issues at most one DDL there.
+      return apply && (mode === 'data' || dst.kind === 'sqlite') ? transaction(dst, work) : work()
+    }),
+  )
+}

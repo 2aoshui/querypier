@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import { openSql, syncSql, type SqlSession } from '../src/main/sql'
+import type { Profile } from '../src/shared/types'
+
+const profile: Profile = {
+  id: 'test',
+  name: '测试',
+  host: '',
+  port: 0,
+  kind: 'sqlite',
+  user: '',
+  database: '',
+  tls: false,
+}
+
+async function database(t: TestContext) {
+  const db = await openSql(profile, ':memory:')
+  t.after(() => db.close())
+  return db
+}
+
+async function apply(src: SqlSession, dst: SqlSession, table: string, mode: 'schema' | 'data') {
+  const plan = await syncSql(src, dst, table, mode)
+  await syncSql(src, dst, table, mode, plan.fingerprint)
+  return plan
+}
+
+test('查询保留重名列、大整数、空值，超出一千行时明确标记', async (t) => {
+  const db = await database(t)
+  assert.deepEqual(await db.query('SELECT 1 x, NULL x, 9223372036854775807 n, 0x10 h;  -- hello'), {
+    columns: ['x', 'x', 'n', 'h'],
+    rows: [[1, null, '9223372036854775807', 16]],
+  })
+  const result = await db.query(
+    'WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r WHERE x<1001) SELECT x FROM r',
+  )
+  assert.equal(result.rows.length, 1000)
+  assert.equal(result.truncated, true)
+  await assert.rejects(db.query('CREATE TABLE hmm(v); SELECT 1'), /一条 SQL/)
+  await assert.rejects(db.query('-- only a comment'), /可执行/)
+  assert.deepEqual(await db.objects(), [])
+})
+
+test('浏览表、视图与主键，使用带特殊字符的标识符和参数导入', async (t) => {
+  const db = await database(t)
+  await db.query(
+    'CREATE TABLE "item`list" ("a b" INTEGER PRIMARY KEY, val TEXT, derived TEXT AS (lower(val)))',
+  )
+  await db.query('CREATE VIEW v AS SELECT val FROM "item`list"')
+  const objects = await db.objects()
+  assert.deepEqual(
+    objects.map((o) => [o.name, o.type]),
+    [
+      ['item`list', 'table'],
+      ['v', 'view'],
+    ],
+  )
+  assert.equal(objects[0].columns?.[0].primary, true)
+  assert.equal(
+    await db.importRows(
+      'item`list',
+      ['a b', 'val'],
+      [
+        [1, "a'b,中文\n第二行"],
+        [2, null],
+      ],
+    ),
+    2,
+  )
+  assert.deepEqual((await db.query('SELECT * FROM v')).rows, [["a'b,中文\n第二行"], [null]])
+  await assert.rejects(db.importRows('item`list', ['derived'], [['x']]), /可写字段/)
+  await assert.rejects(db.importRows('v', ['val'], [['x']]), /目标表/)
+})
+
+test('导入遇到重复键整体回滚，不干扰编辑器已打开的事务', async (t) => {
+  const db = await database(t)
+  await db.query('CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT REPLACE)')
+  await assert.rejects(db.importRows('t', ['id'], [[1], [1]]), /UNIQUE/)
+  assert.deepEqual((await db.query('SELECT * FROM t')).rows, [])
+  await db.query('BEGIN')
+  await db.query('INSERT INTO t VALUES (2)')
+  await assert.rejects(db.importRows('t', ['id'], [[3]]), /事务/)
+  await db.query('ROLLBACK')
+  assert.deepEqual((await db.query('SELECT * FROM t')).rows, [])
+})
+
+test('结构预览不写入，按预览建表与补列，保留已有目标列', async (t) => {
+  const src = await database(t)
+  const dst = await database(t)
+  await src.query("CREATE TABLE t(id INTEGER PRIMARY KEY, note TEXT DEFAULT 'a''b')")
+  const preview = await syncSql(src, dst, 't', 'schema')
+  assert.equal(preview.changes, 1)
+  assert.deepEqual(await dst.objects(), [])
+  await syncSql(src, dst, 't', 'schema', preview.fingerprint)
+  await dst.query('ALTER TABLE t ADD COLUMN local_value TEXT')
+  await dst.query("INSERT INTO t(id, local_value) VALUES (3, 'custom')")
+  await src.query('ALTER TABLE t ADD COLUMN amount REAL NOT NULL DEFAULT 0')
+  assert.equal((await apply(src, dst, 't', 'schema')).changes, 1)
+  assert.deepEqual((await dst.query('SELECT * FROM t')).rows, [[3, "a'b", 'custom', 0]])
+  assert.equal((await syncSql(src, dst, 't', 'schema')).changes, 0)
+})
+
+test('复合主键按字段名对齐，同步前校验双方快照，且保留目标独有行', async (t) => {
+  const src = await database(t)
+  const dst = await database(t)
+  await src.query('CREATE TABLE t(a TEXT, b INTEGER, note TEXT, PRIMARY KEY (b,a))')
+  await dst.query('CREATE TABLE t(b INTEGER, note TEXT, a TEXT, PRIMARY KEY (b,a))')
+  const fields = ['a', 'b', 'note']
+  await src.importRows('t', fields, [
+    ['sh', 1, 'new'],
+    ['hz', 1, null],
+  ])
+  await dst.importRows('t', fields, [
+    ['sh', 1, 'old'],
+    ['zz', 1, 'keep'],
+  ])
+  const plan = await syncSql(src, dst, 't', 'data')
+  assert.equal(plan.changes, 2)
+  await dst.query("UPDATE t SET note='changed' WHERE a='sh'")
+  await assert.rejects(syncSql(src, dst, 't', 'data', plan.fingerprint), /重新预览/)
+  const plan2 = await syncSql(src, dst, 't', 'data')
+  await src.query("UPDATE t SET note='fresh' WHERE a='sh'")
+  await assert.rejects(syncSql(src, dst, 't', 'data', plan2.fingerprint), /重新预览/)
+  assert.equal((await apply(src, dst, 't', 'data')).changes, 2)
+  assert.deepEqual((await dst.query('SELECT a,b,note FROM t ORDER BY a')).rows, [
+    ['hz', 1, null],
+    ['sh', 1, 'fresh'],
+    ['zz', 1, 'keep'],
+  ])
+  assert.equal((await syncSql(src, dst, 't', 'data')).changes, 0)
+})
+
+test('数据同步遇到约束冲突回滚，并拒绝同一连接、无主键或二进制数据', async (t) => {
+  const src = await database(t)
+  const dst = await database(t)
+  await src.query('CREATE TABLE t(id INTEGER PRIMARY KEY,v TEXT)')
+  await dst.query('CREATE TABLE t(id INTEGER PRIMARY KEY,v TEXT UNIQUE)')
+  await src.importRows(
+    't',
+    ['id', 'v'],
+    [
+      [1, 'a'],
+      [2, 'a'],
+    ],
+  )
+  await assert.rejects(apply(src, dst, 't', 'data'), /UNIQUE/)
+  assert.deepEqual((await dst.query('SELECT * FROM t')).rows, [])
+  await assert.rejects(syncSql(src, src, 't', 'data'), /不同/)
+  await src.query("UPDATE t SET v=X'FF' WHERE id=1")
+  await assert.rejects(syncSql(src, dst, 't', 'data'), /二进制/)
+  await src.query('CREATE TABLE k(v TEXT)')
+  await apply(src, dst, 'k', 'schema')
+  await assert.rejects(syncSql(src, dst, 'k', 'data'), /主键/)
+})

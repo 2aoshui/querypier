@@ -1,0 +1,216 @@
+.ssh-workbench {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  color: var(--text);
+  background: var(--panel);
+  font-size: 13px;
+}
+
+.ssh-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px;
+  height: 40px;
+  flex: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.ssh-workbench button {
+  padding: 5px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+.ssh-workbench svg {
+  flex: none;
+}
+.ssh-workbench button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.ssh-workbench button:enabled:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.ssh-workbench .ssh-disclosure {
+  font-weight: 600;
+}
+.ssh-workbench .ssh-connected {
+  color: var(--green);
+  margin: 0 4px;
+}
+.ssh-workbench .ssh-monitor[aria-pressed='true'] {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.ssh-address,
+.ssh-collapsed-path,
+.ssh-row bdi {
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssh-address {
+  margin-right: auto;
+  font-family: Consolas, monospace;
+}
+.ssh-collapsed-path,
+.ssh-dimensions {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ssh-dimensions {
+  margin-right: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ssh-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 5px;
+}
+.ssh-screen {
+  flex: 1;
+  position: relative;
+  background: #11131a;
+  min-height: 0;
+  overflow: hidden;
+}
+.ssh-xterm {
+  position: absolute;
+  inset: 12px 0 6px 16px;
+}
+.ssh-xterm .xterm {
+  height: 100%;
+}
+.ssh-xterm .xterm .xterm-viewport {
+  background-color: #11131a;
+}
+.ssh-xterm .xterm textarea.xterm-helper-textarea {
+  border: none;
+  box-shadow: none;
+}
+.ssh-failure {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  color: #e5e7f2;
+  background: #11131a;
+}
+.ssh-failure button {
+  background: #302d4d;
+  color: #c6bfff;
+}
+
+.ssh-files {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  min-height: 0;
+}
+.ssh-files.ssh-expanded {
+  height: clamp(145px, 34%, 390px);
+}
+.ssh-toolbar form {
+  margin: 0 5px;
+  flex: 1;
+  min-width: 0;
+}
+.ssh-toolbar input {
+  height: 26px;
+  width: 100%;
+  padding: 0 10px;
+  font:
+    12px Consolas,
+    monospace;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.ssh-toolbar input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.ssh-workbench .ssh-upload,
+.ssh-file-status button {
+  color: var(--accent);
+}
+.ssh-list {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.ssh-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) 95px 156px 65px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 18px;
+  border-bottom: 1px solid var(--border);
+  min-height: 32px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.ssh-row:hover {
+  background: var(--hover);
+}
+.ssh-row > :first-child {
+  padding: 0;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  color: var(--text);
+  font-size: 13px;
+}
+.ssh-row > :first-child svg {
+  color: var(--muted);
+}
+.ssh-row button:first-child svg {
+  color: var(--accent);
+}
+.ssh-row button:last-child {
+  font-size: 12px;
+  justify-self: end;
+}
+.ssh-row.ssh-heading {
+  min-height: 28px;
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: var(--bg);
+}
+.ssh-row.ssh-heading > :first-child {
+  font-size: inherit;
+  color: inherit;
+}
+.ssh-file-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 18px;
+  color: var(--muted);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.ssh-spinner {
+  animation: ssh-rotate 1.2s linear infinite;
+}
+@keyframes ssh-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}

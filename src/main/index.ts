@@ -1,0 +1,280 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from 'electron'
+import { join, basename, extname, posix } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { readFile, writeFile, stat } from 'node:fs/promises'
+import { cpus, freemem, totalmem } from 'node:os'
+import { ProfileStore } from './store'
+import { openSsh, type SshSession } from './ssh'
+import { createWorker } from './worker'
+import { parseImport, serializeExport } from './files'
+import { calls, type Services, type ShellEvent } from '../shared/api'
+import type { Profile } from '../shared/types'
+
+app.setName('QueryPier')
+const isDev = process.argv.includes('--dev') && !app.isPackaged
+const index = join(__dirname, 'ui/index.html')
+const origin = pathToFileURL(index).href
+function cpuTime() {
+  const list = cpus()
+  return {
+    total: list.reduce((n, c) => n + Object.values(c.times).reduce((s, t) => s + t, 0), 0),
+    idle: list.reduce((n, c) => n + c.times.idle, 0),
+  }
+}
+async function load(path: string, max: number) {
+  if ((await stat(path)).size > max * 1024 * 1024) throw Error('文件超过 ' + max + ' MiB 上限')
+  return readFile(path, 'utf8')
+}
+function setup(win: BrowserWindow) {
+  const dir = app.getPath('userData')
+  const store = new ProfileStore(dir, {
+    encrypt(value) {
+      if (
+        !safeStorage.isEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
+      )
+        throw Error('系统加密存储不可用，请取消记住密码')
+      return safeStorage.encryptString(value).toString('base64')
+    },
+    decrypt: (value) => safeStorage.decryptString(Buffer.from(value, 'base64')),
+  })
+  const data = createWorker(dir)
+  const shells = new Map<string, SshSession>()
+  function shell(id: string) {
+    const s = shells.get(id)
+    if (!s) throw Error('SSH 连接已断开')
+    return s
+  }
+  const send = (e: ShellEvent) => {
+    if (!win.isDestroyed() && win.webContents.getURL() === origin) win.webContents.send('ssh', e)
+  }
+  async function ssh(p: Profile, test = false) {
+    const id = p.id
+    const client = await openSsh(p, {
+      dataDir: dir,
+      async confirmHost(fingerprint) {
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question',
+          title: '确认 SSH 主机密钥',
+          message: '首次连接 ' + p.host + ':' + p.port,
+          detail: '请与服务器管理员核对以下主机指纹，确认一致后再信任。\n\n' + fingerprint,
+          buttons: ['取消', '信任并连接'],
+          defaultId: 0,
+          cancelId: 0,
+        })
+        return response === 1
+      },
+      onData: (data) => send({ id, data }),
+      onClose: (reason) => {
+        if (!test && shells.get(id) === client) {
+          shells.delete(id)
+          send({ id, closed: reason || 'SSH 已断开' })
+        }
+      },
+    })
+    if (test || shells.has(id)) client.close()
+    else shells.set(id, client)
+  }
+  const choose = async (title: string, extensions?: string[]) => {
+    const { filePaths } = await dialog.showOpenDialog(win, {
+      title,
+      properties: ['openFile'],
+      filters: extensions
+        ? [
+            { name: title, extensions },
+            { name: '所有文件', extensions: ['*'] },
+          ]
+        : undefined,
+    })
+    return filePaths[0]
+  }
+  const destination = async (title: string, defaultPath: string, extensions?: string[]) =>
+    (
+      await dialog.showSaveDialog(win, {
+        title,
+        defaultPath,
+        filters: extensions ? [{ name: title, extensions }] : undefined,
+      })
+    ).filePath
+  const selected = new Set<string>()
+  function checkPaths(p: Profile) {
+    const old = store.list().find((s) => s.id === p.id)
+    if (p.keyFile && old?.keyFile !== p.keyFile && !selected.has(p.keyFile)) throw Error('请重新选择私钥')
+    if (p.kind === 'sqlite' && old?.database !== p.database && !selected.has(p.database))
+      throw Error('请选择数据库文件')
+  }
+  let previous = cpuTime()
+  const api: Services = {
+    async profiles() {
+      return store.list()
+    },
+    async save(profile, remember) {
+      checkPaths(profile)
+      return store.save(profile, remember)
+    },
+    async remove(id) {
+      store.remove(id)
+    },
+    async chooseKey() {
+      const path = await choose('选择 SSH 私钥')
+      if (path) selected.add(path)
+      return path
+    },
+    async chooseDb(create) {
+      const ext = ['sqlite', 'db', 'sqlite3']
+      const path = create
+        ? await destination('新建 SQLite 数据库', 'workspace.sqlite', ext)
+        : await choose('打开 SQLite 数据库', ext)
+      if (path) {
+        if (create) await writeFile(path, '', { flag: 'wx', mode: 0o600 })
+        selected.add(path)
+      }
+      return path
+    },
+    async test(profile) {
+      checkPaths(profile)
+      const p = store.resolve(profile)
+      if (p.kind === 'ssh') return ssh(p, true)
+      await data.call('test', p)
+    },
+    async connect(id, password) {
+      const p = store.resolve({ ...store.get(id), password })
+      if (p.kind === 'ssh') return ssh(p)
+      await data.call('connect', p)
+    },
+    async disconnect(id) {
+      const s = shells.get(id)
+      shells.delete(id)
+      if (s) s.close()
+      else await data.call('disconnect', id)
+    },
+    objects: (id) => data.call('objects', id),
+    query: (id, q) => data.call('query', id, q),
+    sync: (id, target, table, mode, fingerprint) => data.call('sync', id, target, table, mode, fingerprint),
+    importRows: (id, table, grid) => data.call('importRows', id, table, grid),
+    async readImport() {
+      const path = await choose('导入数据', ['csv', 'json'])
+      if (path)
+        return {
+          ...parseImport(await load(path, 16), extname(path).toLowerCase() === '.json' ? 'json' : 'csv'),
+          file: basename(path),
+        }
+    },
+    async exportRows(grid, format) {
+      const path = await destination('导出结果', 'result.' + format, [format])
+      if (path) {
+        await writeFile(path, serializeExport(grid, format), 'utf8')
+        return basename(path)
+      }
+    },
+    async readScript() {
+      const path = await choose('打开查询文件', ['sql', 'txt', 'json'])
+      if (path) return (await load(path, 2)).replace(/^\uFEFF/, '')
+    },
+    async saveScript(text) {
+      const path = await destination('保存查询', 'query.sql', ['sql', 'txt', 'json'])
+      if (!path) return false
+      await writeFile(path, text, 'utf8')
+      return true
+    },
+    monitor: (id) => shell(id).monitor(),
+    async stats() {
+      const next = cpuTime()
+      const cpu = Math.round(
+        100 * (1 - (next.idle - previous.idle) / Math.max(next.total - previous.total, 1)),
+      )
+      previous = next
+      return {
+        cpu: Math.min(100, Math.max(0, cpu)),
+        ram: Math.round(100 * (1 - freemem() / totalmem())),
+        total: Math.round(totalmem() / 2 ** 30),
+      }
+    },
+    start: (id, cols, rows) => shell(id).start(cols, rows),
+    list: (id, path) => shell(id).list(path),
+    async transfer(id, path, direction) {
+      const s = shell(id)
+      if (direction === 'up') {
+        const local = await choose('选择上传文件')
+        if (local) {
+          await s.upload(local, posix.join(path, basename(local)))
+          return basename(local)
+        }
+      } else {
+        const local = await destination('另存为新文件', basename(path).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_'))
+        if (local) {
+          await s.download(path, local)
+          return basename(local)
+        }
+      }
+    },
+  }
+  const valid = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+    e.sender === win.webContents && e.senderFrame === e.sender.mainFrame && e.senderFrame.url === origin
+  for (const name of calls)
+    ipcMain.handle(name, (event, ...args) => {
+      if (!valid(event)) throw Error('无效窗口')
+      return Reflect.apply(api[name], api, args)
+    })
+  ipcMain.on('input', (e, id, text) => {
+    if (valid(e)) shells.get(id)?.write(text)
+  })
+  ipcMain.on('size', (e, id, cols, rows) => {
+    if (valid(e)) shells.get(id)?.resize(cols, rows)
+  })
+  ipcMain.on('frame', (e, action) => {
+    if (!valid(e)) return
+    if (action === 'close') win.close()
+    if (action === 'minimize') win.minimize()
+    if (action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize()
+    if (isDev && action === 'reload') win.reload()
+    if (isDev && action === 'inspect') win.webContents.toggleDevTools()
+  })
+  win.on('closed', () => {
+    for (const s of shells.values()) s.close()
+    void data.stop()
+  })
+}
+if (!app.requestSingleInstanceLock()) app.quit()
+else
+  app
+    .whenReady()
+    .then(async () => {
+      Menu.setApplicationMenu(null)
+      const win = new BrowserWindow({
+        icon: join(__dirname, '../assets/app.ico'),
+        title: 'QueryPier',
+        width: 1440,
+        height: 930,
+        minWidth: 1010,
+        minHeight: 660,
+        show: false,
+        frame: false,
+        backgroundColor: '#14161c',
+        webPreferences: {
+          preload: join(__dirname, 'preload.cjs'),
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          webviewTag: false,
+          devTools: isDev || process.argv.includes('--smoke'),
+        },
+      })
+      app.on('second-instance', () => {
+        if (win.isMinimized()) win.restore()
+        win.focus()
+      })
+      win.webContents.on('will-navigate', (e) => e.preventDefault())
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+      setup(win)
+      win.once('ready-to-show', () => {
+        if (!process.argv.includes('--smoke')) win.show()
+      })
+      await win.loadFile(index)
+    })
+    .catch((e) => {
+      dialog.showErrorBox('QueryPier 无法启动', String(e))
+      app.quit()
+    })
+app.on('window-all-closed', () => app.quit())

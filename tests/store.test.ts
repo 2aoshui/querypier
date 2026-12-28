@@ -1,0 +1,74 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { ProfileStore } from '../src/main/store'
+import type { Profile } from '../src/shared/types'
+
+const draft: Profile = {
+  id: '',
+  kind: 'mysql',
+  name: 'Fixture',
+  host: 'localhost',
+  port: 3306,
+  user: 'tester',
+  database: 'demo',
+  password: 'temporary-test-secret',
+  tls: true,
+}
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'pier-store-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // A stand-in for the OS credential API. Production uses Electron safeStorage.
+  const cipher = {
+    encrypt: (value: string) => {
+      assert.equal(value, draft.password)
+      return 'ciphertext'
+    },
+    decrypt: (value: string) => {
+      assert.equal(value, 'ciphertext')
+      return draft.password!
+    },
+  }
+  const store = new ProfileStore(dir, cipher)
+  return { store, dir, cipher }
+}
+
+test('password persistence requires opt-in, and public profiles never contain a password', (t) => {
+  const { store, dir, cipher } = fixture(t)
+  const profile = store.save(draft, false)
+  assert.equal(profile.saved, false)
+  assert.equal(store.resolve(profile).password, undefined)
+  const remembered = store.save({ ...profile, password: draft.password }, true)
+  const json = readFileSync(join(dir, 'profiles.json'), 'utf8')
+  assert(!json.includes(draft.password!))
+  assert(!JSON.stringify(store.list()).includes(draft.password!))
+  assert.equal(remembered.password, undefined)
+  assert.equal(remembered.saved, true)
+  const second = new ProfileStore(dir, cipher)
+  assert.equal(second.resolve(second.get(remembered.id)).password, draft.password)
+  second.remove(remembered.id)
+  assert.throws(() => second.get(remembered.id))
+})
+
+test('editing endpoints or downgrading TLS cannot redirect stored passwords', (t) => {
+  const { store } = fixture(t)
+  const p = store.save(draft, true)
+  assert.throws(() => store.resolve({ ...p, host: 'another.invalid' }))
+  assert.throws(() => store.resolve({ ...p, tls: false }))
+  const renamed = store.save({ ...p, name: 'New name' }, true)
+  assert.equal(store.resolve(renamed).password, draft.password)
+  const other = store.save({ ...p, user: 'other' }, true)
+  assert.equal(other.saved, false)
+  assert.equal(store.resolve(other).password, undefined)
+})
+
+test('unknown IDs and sample IDs cannot be modified through profiles', (t) => {
+  const { store } = fixture(t)
+  assert.throws(() => store.save({ ...draft, id: '../bad' }, false))
+  assert.throws(() => store.save({ ...draft, id: 'pier-demo' }, false))
+  assert.throws(() => store.remove('pier-replica'))
+  assert.throws(() => store.save({ ...draft, port: 70000 }, false))
+  assert.throws(() => store.save({ ...draft, host: 'https://invalid/' }, false))
+})

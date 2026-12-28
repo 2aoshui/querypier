@@ -1,0 +1,128 @@
+import { _electron } from 'playwright-core'
+import assert from 'node:assert/strict'
+import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const dir = await mkdtemp(join(tmpdir(), 'pier-test-'))
+const executablePath = process.env.PIER_EXE
+const app = await _electron.launch({
+  executablePath,
+  args: [...(executablePath ? [] : ['.']), '--smoke', '--user-data-dir=' + dir],
+})
+let page
+try {
+  assert.equal(resolve(await app.evaluate(({ app }) => app.getPath('userData'))), resolve(dir))
+  page = await app.firstWindow()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e))
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') console.error(msg.text())
+  })
+  page.setDefaultTimeout(10000)
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    win.webContents.setBackgroundThrottling(false)
+    win.setSize(1376, 868)
+  })
+  const snap = async (name) => {
+    if (process.env.PIER_SHOTS)
+      await page.screenshot({ scale: 'css', path: join(process.env.PIER_SHOTS, name + '.png') })
+  }
+  const scope = page.locator('.page:visible')
+  const modal = page.getByRole('dialog')
+  const button = (name, area = page) => area.getByRole('button', { name, exact: true })
+  const click = (name, area = page) => button(name, area).click()
+  const see = async (text) => page.getByText(text, { exact: false }).first().waitFor()
+  await see('SP-2608128')
+  const offset = await page.evaluate(() =>
+    Math.abs(
+      document.querySelector('.cm-line').getBoundingClientRect().top -
+        document.querySelector('.cm-activeLineGutter').getBoundingClientRect().top,
+    ),
+  )
+  await snap('workspace')
+  assert(offset < 3, 'Editor line number offset ' + offset)
+  const rows = scope.locator('tbody tr')
+  assert.equal(await rows.count(), 50)
+  await scope.getByPlaceholder('筛选结果').fill('SP-2608128')
+  assert.equal(await rows.count(), 1)
+  const saved = join(dir, 'orders.json')
+  const input = join(dir, 'stores.csv')
+  const db = join(dir, 'new.db')
+  await writeFile(input, 'id,city,name\n50,青岛,城阳分店\n')
+  await app.evaluate(
+    ({ dialog }, [saved, input]) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: saved })
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [input] })
+    },
+    [saved, input],
+  )
+  await click('导出', scope)
+  await click('导出 JSON', scope)
+  await see('已导出 1 行')
+  assert.equal(JSON.parse(await readFile(saved, 'utf8'))[0].order_no, 'SP-2608128')
+  await scope.getByPlaceholder('筛选结果').fill('')
+  await click('同步', scope)
+  await click('数据同步', scope)
+  await click('预览差异', modal)
+  await see('新增 120 行')
+  await snap('sync')
+  await modal.getByRole('checkbox').check()
+  await click('执行同步', modal)
+  await see('同步完成')
+  await click('同步', scope)
+  await click('结构同步', scope)
+  await modal.getByRole('combobox').first().selectOption('products')
+  await click('预览差异', modal)
+  await see('CREATE TABLE')
+  await modal.getByRole('checkbox').check()
+  await click('执行同步', modal)
+  await modal.waitFor({ state: 'hidden' })
+  assert((await page.evaluate(() => window.pier.objects('pier-replica'))).some((o) => o.name === 'products'))
+  await click('导入', scope)
+  await modal.getByRole('combobox').selectOption('stores')
+  await click('选择 CSV 或 JSON 文件', modal)
+  await see('城阳分店')
+  await modal.getByRole('checkbox').check()
+  await click('导入数据', modal)
+  await see('导入 1 行')
+  await scope.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('SELECT name FROM stores WHERE id = 50;')
+  await page.keyboard.press('Control+Enter')
+  await scope.getByText('城阳分店', { exact: true }).waitFor()
+  await click('格式化', scope)
+  await scope.locator('.cm-content').getByText('FROM', { exact: true }).waitFor()
+  await click('新建连接', page.locator('aside'))
+  await click('MySQL', modal)
+  await snap('create')
+  await click('SQLite', modal)
+  await app.evaluate(({ dialog }, db) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: db })
+  }, db)
+  await click('新建', modal)
+  await modal.getByLabel('连接名称').fill('临时测试库')
+  await click('测试连接', modal)
+  await see('测试成功')
+  await click('保存并连接', modal)
+  await modal.waitFor({ state: 'hidden' })
+  await see('临时测试库')
+  assert.equal((await page.evaluate(() => window.pier.profiles())).length, 3)
+  await click('工作台')
+  await page.locator('[title="切换主题"]').click()
+  await snap('home')
+  assert.deepEqual(errors, [])
+  console.log(
+    'Electron UI passed · query, filter, export, data/schema sync, import, keyboard, file creation, profile, theme',
+  )
+} catch (e) {
+  if (page) {
+    console.log((await page.locator('body').innerText()).slice(-1500))
+    if (process.env.PIER_SHOTS)
+      await page.screenshot({ scale: 'css', path: join(process.env.PIER_SHOTS, 'failure.png') })
+  }
+  throw e
+} finally {
+  await app.close()
+}

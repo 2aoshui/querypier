@@ -1,0 +1,434 @@
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Plus,
+  Sun,
+  Moon,
+  X,
+  Minus,
+  Square,
+  PanelLeft,
+  LayoutGrid,
+  FileCode2,
+  SquareTerminal,
+  CheckCircle2,
+  AlertCircle,
+  Settings2,
+  Trash2,
+  PlugZap,
+  Power,
+  ArrowUpRight,
+  HardDrive,
+  ShieldCheck,
+  Check,
+} from 'lucide-react'
+import { sampleIds } from '../shared/api'
+import type { Profile, DbObject, Kind } from '../shared/types'
+import { Terminal } from './Terminal'
+import { Workbench } from './Workbench'
+import { Sidebar } from './Sidebar'
+import { Modal, Engine, Connection, blank } from './Dialogs'
+import { engines, initial, inspect, message, isSql, type Tab, type Objects } from './model'
+import './style.css'
+import './dialog.css'
+
+const pier = window.pier
+function Mark() {
+  return (
+    <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+      <path d="M3 10 16 3l13 7v12l-13 7-13-7Z" stroke="#aea1ff" strokeWidth="2.4" strokeLinejoin="round" />
+      <path
+        d="m9 12 5 4-5 4M17 20h6"
+        stroke="#aea1ff"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+function App() {
+  const [light, theme] = useState(localStorage.theme === 'light')
+  const [side, toggle] = useState(true)
+  const [profiles, setProfiles] = useState<Profile[]>([])
+  const [online, update] = useState<string[]>([])
+  const [busy, spin] = useState<string[]>([])
+  const [objects, catalog] = useState<Objects>({})
+  const [tabs, setTabs] = useState<Tab[]>([])
+  const [active, select] = useState('')
+  const [dialog, open] = useState<{ p: Profile; type: 'edit' | 'login' | 'delete' | 'disconnect' }>()
+  const [notice, toast] = useState<{ text: string; error?: boolean }>()
+  const timer = useRef<number>(0)
+  const current = tabs.find((t) => t.id === active)
+  const p = current?.profile
+  const notify = useCallback((text: string, error = false) => {
+    toast({ text, error })
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => toast(undefined), error ? 7500 : 3500)
+  }, [])
+  async function reload() {
+    const list = await pier.profiles()
+    setProfiles(list)
+    return list
+  }
+  async function refresh(id: string) {
+    try {
+      const list = await pier.objects(id)
+      catalog((prev) => ({ ...prev, [id]: list }))
+    } catch (e) {
+      notify('读取对象失败 · ' + message(e), true)
+    }
+  }
+  async function ensure(profile: Profile, pw?: string) {
+    const { id } = profile
+    if (online.includes(id)) return
+    spin((a) => [...a, id])
+    try {
+      await pier.connect(id, pw)
+      update((a) => [...new Set([...a, id])])
+      if (profile.kind !== 'ssh') await refresh(id)
+    } finally {
+      spin((a) => a.filter((k) => k !== id))
+    }
+  }
+  function append(profile: Profile, obj?: DbObject, fresh = false) {
+    const ssh = profile.kind === 'ssh'
+    const sample = profile.id === sampleIds[0] && !fresh && !obj
+    const n = tabs.filter((t) => t.profile.id === profile.id).length + 1
+    const name = ssh
+      ? profile.name
+      : obj
+        ? obj.name
+        : sample
+          ? '订单查询.sql'
+          : fresh
+            ? '查询 ' + n
+            : profile.name
+    const tab: Tab = {
+      id: crypto.randomUUID(),
+      profile,
+      name,
+      object: obj?.name ?? (sample ? 'orders' : undefined),
+      code: fresh ? '' : obj ? inspect(profile, obj) : initial(profile),
+      auto: !fresh && !ssh,
+    }
+    setTabs((a) => [...a, tab])
+    select(tab.id)
+  }
+  async function connect(profile: Profile, obj?: DbObject) {
+    if (busy.includes(profile.id)) return
+    const existing = tabs.find((t) => t.profile.id === profile.id && (!obj || obj.name === t.object))
+    if (existing) return select(existing.id)
+    if (!online.includes(profile.id) && profile.kind !== 'sqlite' && !profile.saved)
+      return open({ type: 'login', p: profile })
+    try {
+      await ensure(profile)
+      append(profile, obj)
+    } catch (e) {
+      notify(message(e), true)
+    }
+  }
+  function clear(id: string) {
+    update((a) => a.filter((k) => k !== id))
+    catalog((a) => {
+      const next = { ...a }
+      delete next[id]
+      return next
+    })
+    setTabs((a) => a.filter((t) => t.profile.id !== id))
+  }
+  async function disconnect(id: string) {
+    await pier.disconnect(id)
+    clear(id)
+  }
+  function closeTab(t: Tab) {
+    if (t.profile.kind === 'ssh') return open({ type: 'disconnect', p: t.profile })
+    if (active === t.id) select(tabs.filter((a) => a !== t).at(-1)?.id || '')
+    setTabs((a) => a.filter((i) => i !== t))
+  }
+  function add(kind: Kind = 'ssh') {
+    open({ type: 'edit', p: blank(kind) })
+  }
+  const edit = (p: Profile) => open({ type: 'edit', p })
+  function newQuery() {
+    if (p && p.kind !== 'ssh') append(p, undefined, true)
+    else add()
+  }
+  useEffect(() => {
+    reload()
+      .then((list) => connect(list[0]))
+      .catch((e) => notify(message(e), true))
+    return pier.onShell((e) => {
+      if (e.closed) {
+        clear(e.id)
+        notify(e.closed, true)
+      }
+    })
+  }, [])
+  useEffect(() => {
+    document.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active])
+  useEffect(() => {
+    const shortcuts = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || document.querySelector('dialog[open]')) return
+      const key = e.key.toLowerCase()
+      if (p?.kind === 'ssh' && !e.shiftKey) return
+      if (key === 'n') add()
+      else if (key === 't') newQuery()
+      else if (key === 'w' && current) closeTab(current)
+      else if (key === 'b') toggle(!side)
+      else if (key === 'r') pier.window('reload')
+      else if (key === 'i' && e.shiftKey) pier.window('inspect')
+      else return
+      e.preventDefault()
+    }
+    document.addEventListener('keydown', shortcuts)
+    return () => document.removeEventListener('keydown', shortcuts)
+  })
+  async function finish(profile: Profile, go: boolean, password?: string) {
+    await reload()
+    if (go) {
+      await ensure(profile, password)
+      append(profile)
+    } else notify('连接已保存')
+    open(undefined)
+  }
+  function home() {
+    return (
+      <section className="home">
+        <h1>连接工作台</h1>
+        <p>选择服务类型，或打开已有连接。</p>
+        <div className="launchers">
+          {(Object.keys(engines) as Kind[]).map((kind) => (
+            <button key={kind} onClick={() => add(kind)}>
+              <Engine kind={kind} size={23} />
+              <b>{engines[kind].label}</b>
+              <span>{engines[kind].hint}</span>
+              <ArrowUpRight />
+            </button>
+          ))}
+        </div>
+        <h2>
+          全部连接 <small>{profiles.length}</small>
+        </h2>
+        {profiles.map((a) => {
+          const on = online.includes(a.id)
+          return (
+            <div className="profile-card" key={a.id}>
+              <button className="open-profile" onClick={() => connect(a)}>
+                <Engine kind={a.kind} size={18} />
+                {a.name}
+              </button>
+              <span>{engines[a.kind].label}</span>
+              <span className="grow">{a.kind === 'sqlite' ? a.database : a.host + ':' + a.port}</span>
+              {on ? (
+                <button onClick={() => open({ type: 'disconnect', p: a })}>
+                  <Power />
+                  断开连接
+                </button>
+              ) : (
+                <>
+                  {!sampleIds.includes(a.id) && (
+                    <>
+                      <button className="icon" title="编辑" onClick={() => edit(a)}>
+                        <Settings2 />
+                      </button>
+                      <button className="icon" title="删除" onClick={() => open({ type: 'delete', p: a })}>
+                        <Trash2 />
+                      </button>
+                    </>
+                  )}
+                  <button onClick={() => connect(a)}>
+                    <PlugZap />
+                    连接
+                  </button>
+                </>
+              )}
+            </div>
+          )
+        })}
+      </section>
+    )
+  }
+  return (
+    <div className={'app' + (light ? ' light' : '') + (!side ? ' collapsed' : '')}>
+      <header className="titlebar">
+        <div className="brand">
+          <Mark />
+          QueryPier
+          <div className="grow" />
+          <button title="切换侧栏 (Ctrl+B)" className="icon" onClick={() => toggle(!side)}>
+            <PanelLeft />
+          </button>
+        </div>
+        <nav>
+          <button className={'tab home-tab ' + (!current ? 'active' : '')} onClick={() => select('')}>
+            <LayoutGrid />
+            工作台
+          </button>
+          {tabs.map((t) => (
+            <div className={'tab ' + (t === current ? 'active' : '')} key={t.id}>
+              <button title={t.profile.name + ' · ' + t.name} onClick={() => select(t.id)}>
+                {t.profile.kind === 'ssh' ? (
+                  <SquareTerminal />
+                ) : isSql(t.profile) ? (
+                  <FileCode2 />
+                ) : (
+                  <Engine kind={t.profile.kind} />
+                )}
+                <span>{t.name}</span>
+              </button>
+              <button title="关闭标签" onClick={() => closeTab(t)}>
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </nav>
+        <button
+          className="icon"
+          title={p && p.kind !== 'ssh' ? '新建查询 (Ctrl+T)' : '新建连接'}
+          onClick={newQuery}
+        >
+          <Plus />
+        </button>
+        <div className="grow drag" />
+        <button
+          className="icon"
+          title="切换主题"
+          onClick={() => {
+            localStorage.theme = light ? 'dark' : 'light'
+            theme(!light)
+          }}
+        >
+          {light ? <Moon /> : <Sun />}
+        </button>
+        <div className="controls">
+          <button aria-label="最小化" onClick={() => pier.window('minimize')}>
+            <Minus />
+          </button>
+          <button aria-label="最大化" onClick={() => pier.window('maximize')}>
+            <Square size={13} />
+          </button>
+          <button aria-label="退出" onClick={() => pier.window('close')}>
+            <X />
+          </button>
+        </div>
+      </header>
+      {side && (
+        <Sidebar
+          profiles={profiles}
+          online={online}
+          objects={objects}
+          current={current}
+          busy={busy}
+          add={() => add()}
+          edit={edit}
+          connect={connect}
+          disconnect={(id) => open({ type: 'disconnect', p: profiles.find((t) => t.id === id)! })}
+          refresh={refresh}
+        />
+      )}
+      <main>
+        {!current && home()}
+        {tabs.map((t) => (
+          <section className="page" key={t.id} hidden={t !== current}>
+            {t.profile.kind === 'ssh' ? (
+              <Terminal profile={t.profile} active={t === current} notify={notify} />
+            ) : (
+              <Workbench
+                tab={t}
+                active={t === current}
+                profiles={profiles}
+                objects={objects[t.profile.id] || []}
+                notify={notify}
+                refresh={refresh}
+                ensure={ensure}
+                online={online}
+              />
+            )}
+          </section>
+        ))}
+      </main>
+      <div className="status">
+        <span>
+          <i />
+          {online.length} 个连接
+        </span>
+        {p && (
+          <>
+            <span>
+              <Engine kind={p.kind} size={13} />
+              {p.name}
+            </span>
+            <span>
+              {p.kind === 'sqlite' ? (
+                <>
+                  <HardDrive />
+                  本地 SQLite
+                </>
+              ) : (
+                <>
+                  {(p.tls || p.kind === 'ssh') && <ShieldCheck />}
+                  {p.host}:{p.port}
+                </>
+              )}
+            </span>
+          </>
+        )}
+        <div className="grow" />
+        <span>UTF-8</span>
+        <span>QueryPier 0.1.0</span>
+      </div>
+      {dialog &&
+        (['edit', 'login'].includes(dialog.type) ? (
+          <Connection
+            initial={dialog.p}
+            login={dialog.type === 'login'}
+            finish={finish}
+            close={() => open(undefined)}
+          />
+        ) : (
+          <Modal
+            title={dialog.type === 'delete' ? '删除连接' : '断开连接'}
+            close={() => open(undefined)}
+            small
+          >
+            <p>
+              {dialog.type === 'delete'
+                ? '删除「' + dialog.p.name + '」的本地连接配置？数据库文件和远端数据会保留。'
+                : '断开「' + dialog.p.name + '」并关闭相关标签？未保存的编辑内容会丢失。'}
+            </p>
+            <footer>
+              <div className="grow" />
+              <button onClick={() => open(undefined)}>取消</button>
+              <button
+                className="primary"
+                onClick={async () => {
+                  try {
+                    if (dialog.type === 'delete') {
+                      await pier.remove(dialog.p.id)
+                      await reload()
+                    } else await disconnect(dialog.p.id)
+                  } catch (e) {
+                    notify(message(e), true)
+                  }
+                  open(undefined)
+                }}
+              >
+                <Check />
+                确认
+              </button>
+            </footer>
+          </Modal>
+        ))}
+      {notice && (
+        <button className={'toast ' + (notice.error ? 'error' : '')} onClick={() => toast(undefined)}>
+          {notice.error ? <AlertCircle /> : <CheckCircle2 />}
+          {notice.text}
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)
