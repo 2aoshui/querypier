@@ -70,7 +70,15 @@ function result(limit: number, forSync: boolean) {
 }
 
 function singleStatement(db: DatabaseSync, sql: string) {
-  const stmt = db.prepare(sql)
+  let stmt: ReturnType<DatabaseSync['prepare']>
+  try {
+    stmt = db.prepare(sql)
+  } catch (e) {
+    if (e instanceof Error && /no statements/i.test(e.message)) {
+      throw new Error('请输入可执行的 SQL')
+    }
+    throw e
+  }
   // Let SQLite parse the statement boundary, including strings and trigger bodies.
   let source: string
   try {
