@@ -9,7 +9,7 @@
 !define MUI_TEXTCOLOR "202437"
 
 ; Dedicated uninstaller header banner and DPI-safe bitmap scaling.
-!define MUI_HEADERIMAGE_UNBITMAP "${BUILD_RESOURCES_DIR}/uninstallerHeader.bmp"
+!define MUI_HEADERIMAGE_UNBITMAP "${BUILD_RESOURCES_DIR}\uninstallerHeader.bmp"
 !define MUI_HEADERIMAGE_BITMAP_STRETCH "AspectFitHeight"
 !define MUI_HEADERIMAGE_UNBITMAP_STRETCH "AspectFitHeight"
 !define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH "FitControl"
