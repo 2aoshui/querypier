@@ -13,7 +13,34 @@
     "check": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "smoke": "npm run build && node scripts/smoke.mjs && tsx scripts/ssh-smoke.ts && tsx scripts/features-smoke.ts && node scripts/workspace-smoke.mjs && node scripts/desktop-smoke.mjs",
-    "pack:win": "npm run build && node scripts/package.mjs"
+    "pack:win": "npm run build && node scripts/package.mjs",
+    "pack:win:installer": "npm run pack:win && node scripts/package-installer.mjs"
+  },
+  "build": {
+    "appId": "com.querypier.desktop",
+    "productName": "QueryPier",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/app.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "QueryPier",
+      "installerIcon": "assets/app.ico",
+      "uninstallerIcon": "assets/app.ico",
+      "installerHeaderIcon": "assets/app.ico",
+      "artifactName": "${productName}_${version}_${arch}-setup.${ext}"
+    }
   },
   "dependencies": {
     "csv-parse": "^7.0.3",
@@ -39,6 +66,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "electron": "^44.13.3",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "lucide-react": "^1.96.0",
     "playwright-core": "^1.66.1",
