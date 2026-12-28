@@ -211,28 +211,53 @@ dialog .danger-text {
 .app.wrap-tabs {
   grid-template-rows: auto minmax(0, 1fr) 26px;
 }
-.wrap-tabs .titlebar {
-  min-height: 46px;
-  align-items: flex-start;
-}
-.wrap-tabs .titlebar > .icon,
-.wrap-tabs .tab-list,
-.wrap-tabs .brand,
-.wrap-tabs .controls {
-  height: 45px;
+.title-tools {
   display: flex;
+  flex: 1 0 auto;
+  height: 100%;
   align-items: center;
 }
-.wrap-tabs .controls button {
-  height: 100%;
+.wrap-tabs .titlebar {
+  position: relative;
+  --logo-width: 196px;
+  min-height: 43px;
 }
-.wrap-tabs nav {
+.wrap-tabs .brand,
+.wrap-tabs .title-tools {
+  height: 42px;
+  position: absolute;
+  top: 0;
+  z-index: 10;
+}
+.wrap-tabs .brand {
+  left: 0;
+  width: var(--logo-width);
+}
+.wrap-tabs .title-tools {
+  right: 0;
+}
+.wrap-tabs .titlebar nav {
+  display: block;
+  width: 100%;
   height: auto;
-  max-height: 126px;
+  overflow: clip;
+}
+.tab-main {
+  margin: 0 var(--tools-width, 325px) 0 var(--logo-width);
+  height: 42px;
+  display: flex;
+  -webkit-app-region: drag;
+}
+.tab-main .tab,
+.tab-extra .tab {
+  -webkit-app-region: no-drag;
+}
+.tab-extra {
+  display: flex;
   flex-wrap: wrap;
-  align-content: start;
   overflow-y: auto;
   overflow-x: hidden;
+  max-height: 84px;
   scrollbar-width: thin;
 }
 .wrap-tabs .tab,

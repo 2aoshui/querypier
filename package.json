@@ -1,7 +1,7 @@
 {
   "name": "querypier",
   "productName": "QueryPier",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "SSH, SFTP and database workbench for local desktops",
   "private": true,
   "main": "dist/main.cjs",
@@ -11,7 +11,7 @@
     "build": "node scripts/build.mjs && vite build",
     "check": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "smoke": "npm run build && node scripts/smoke.mjs && tsx scripts/ssh-smoke.ts && tsx scripts/features-smoke.ts && node scripts/workspace-smoke.mjs",
+    "smoke": "npm run build && node scripts/smoke.mjs && tsx scripts/ssh-smoke.ts && tsx scripts/features-smoke.ts && node scripts/workspace-smoke.mjs && node scripts/desktop-smoke.mjs",
     "pack:win": "npm run build && node scripts/package.mjs"
   },
   "dependencies": {

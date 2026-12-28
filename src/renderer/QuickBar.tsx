@@ -371,7 +371,9 @@ function CommandManager({
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
   const [term, search] = useState('')
-  const groups = [...new Set(items.map((i) => i.group))]
+  const groups = [
+    ...new Set([...items.map((i) => i.group), '常用', '系统状态', '开发', '部署', '日志', '运维']),
+  ]
   function back() {
     edit(undefined)
     remove(undefined)
@@ -426,19 +428,19 @@ function CommandManager({
                 </label>
                 <label>
                   指令分组
-                  <input
+                  <select
                     required
-                    list="quick-groups"
-                    maxLength={40}
+                    aria-label="指令分组"
                     value={editing.group}
                     onChange={(e) => edit({ ...editing, group: e.target.value })}
-                  />
+                  >
+                    {groups.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
                 </label>
-                <datalist id="quick-groups">
-                  {groups.map((g) => (
-                    <option key={g}>{g}</option>
-                  ))}
-                </datalist>
               </div>
               <label>
                 指令内容

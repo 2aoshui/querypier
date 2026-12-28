@@ -71,7 +71,7 @@ try {
   )
   console.log('Validated nested group create, rename, move, delete and profile preservation')
   await click(body, '浏览表')
-  await body.getByText('SP-2608001', { exact: true }).waitFor()
+  await body.getByText('SP-2608109', { exact: true }).waitFor()
   await click(body, '筛选')
   await label(body, '条件字段 1').selectOption('status')
   await label(body, '条件值 1').fill('已完成')

@@ -111,3 +111,31 @@ test('Linux 监控只在请求后读取固定路径，复用并发及近期采�
     '/proc/uptime',
   ])
 })
+
+test('SFTP · UTF-8 读写、实时尾部、同大小冲突及二进制保护', { timeout: 15000 }, async (t) => {
+  const { profile, options, files } = await fixture(t)
+  const ssh = await openSsh(profile, options)
+  t.after(() => ssh.close())
+  const name = '服务.conf',
+    path = '/demo/' + name
+  const read = () => ssh.readRemote('/demo', name, false)
+  files.set(path, Buffer.from('\ufeff原始\r\n'))
+  const file = await read()
+  assert.equal(file.text, '\ufeff原始\r\n')
+  const text = '\ufeff修改\r\n' + '配置'.repeat(16000)
+  const saved = await ssh.saveRemote('/demo', name, text, file.version)
+  assert.equal((await read()).version, saved.version)
+  assert.equal(files.get(path)?.toString(), text)
+  const tail = await ssh.readRemote('/demo', name, true)
+  assert.equal(tail.partial, true)
+  assert.ok(text.endsWith(tail.text))
+  files.set(path, Buffer.from(text.replace('修改', '变化')))
+  await assert.rejects(ssh.saveRemote('/demo', name, '替换', saved.version), /已变化/)
+  assert.ok(files.get(path)?.toString().includes('变化'))
+  assert.ok(![...files.keys()].some((k) => k.includes('.querypier-')))
+  files.set(path, Buffer.from([0, 1, 2]))
+  await assert.rejects(read(), /UTF-8/)
+  files.set(path, Buffer.alloc(2100000, 65))
+  await assert.rejects(read(), /上限/)
+  assert.equal((await ssh.readRemote('/demo', name, true)).text.length, 65536)
+})

@@ -1,4 +1,6 @@
-import { designTable } from './design'
+import { designTable, changeTable } from './design'
+import { exportTable } from './table-export'
+import type { TableChange, TableFormat } from '../shared/types'
 import type { TableDetails, DesignChange, DesignPlan } from '../shared/types'
 import { details } from './table-details'
 import { browseTable, writeTableRow } from './table'
@@ -9,12 +11,14 @@ import { makePlan, syncBatch } from './sqlSync'
 export interface SqlSession {
   tree(database?: string): Promise<DbObject[]>
   select(database: string): Promise<void>
+  changeTable(change: TableChange, expected?: string): Promise<DesignPlan>
+  exportTable(table: string, format: TableFormat, path: string): Promise<number>
   design(table: string, change: DesignChange, expected?: string): Promise<DesignPlan>
   details(table: string): Promise<TableDetails>
   browse(options: Browse): Promise<TablePage>
   writeRow(change: WriteRow): Promise<void>
   query(text: string, unbound?: boolean): Promise<Grid>
-  objects(database?: string): Promise<DbObject[]>
+  objects(database?: string, only?: string): Promise<DbObject[]>
   importRows(table: string, columns: string[], rows: Cell[][]): Promise<number>
   close(): Promise<void>
 }
@@ -48,6 +52,18 @@ class Session implements SqlSession {
     }
   }
 
+  changeTable(change: TableChange, expected?: string) {
+    return this.run(async (db) => {
+      await db.ensureReady()
+      const work = () => changeTable(db, change, expected)
+      return expected !== undefined && (db.kind === 'sqlite' || change.op === 'clear')
+        ? transaction(db, work)
+        : work()
+    })
+  }
+  exportTable(table: string, format: TableFormat, path: string) {
+    return this.run((db) => exportTable(db, table, format, path))
+  }
   design(table: string, change: DesignChange, expected?: string) {
     return this.run(async (db) => {
       await db.ensureReady()
@@ -74,8 +90,9 @@ class Session implements SqlSession {
     })
   }
   tree(database?: string) {
-    if (this.db.kind === 'mysql' && !database)
-      return this.run(async (db) => (db.kind === 'mysql' ? db.databases() : []))
+    const driver = this.db
+    if (driver.kind === 'mysql')
+      return this.run(() => (database ? driver.tables(database) : driver.databases()))
     return this.objects(database)
   }
   query(text: string, unbound?: boolean) {
@@ -94,12 +111,17 @@ class Session implements SqlSession {
     })
   }
 
-  objects(database?: string): Promise<DbObject[]> {
+  objects(database?: string, only?: string): Promise<DbObject[]> {
     return this.run(async (db) =>
-      (await (db.kind === 'mysql' ? db.catalog(database) : db.catalog())).map((table) => ({
+      (await db.catalog(database, only)).map((table) => ({
         name: table.name,
         type: table.type,
-        columns: table.columns.map((c) => ({ name: c.name, type: c.type, primary: c.pk > 0 })),
+        columns: table.columns.map((c) => ({
+          name: c.name,
+          type: c.type,
+          primary: c.pk > 0,
+          ...(c.pk ? { primaryOrder: c.pk } : {}),
+        })),
       })),
     )
   }

@@ -214,8 +214,12 @@ export async function makePlan(
   identities: unknown[],
   catalogs?: { source: Map<string, Table>; target: Map<string, Table> },
 ): Promise<Pending> {
-  const source = catalogs ? catalogs.source.get(name) : (await src.catalog()).find((t) => t.name === name)
-  const target = catalogs ? catalogs.target.get(name) : (await dst.catalog()).find((t) => t.name === name)
+  const source = catalogs
+    ? catalogs.source.get(name)
+    : (await src.catalog(undefined, name)).find((t) => t.name === name)
+  const target = catalogs
+    ? catalogs.target.get(name)
+    : (await dst.catalog(undefined, name)).find((t) => t.name === name)
   if (source?.type !== 'table') throw new Error('请选择存在的源表，视图不支持同步')
   if (target) checkWritable(target)
   const metadata = JSON.stringify([identities, src.kind, mode, source, target])

@@ -89,7 +89,7 @@ test('Electron · 表编辑、跳板、Redis 和索引浏览', { timeout: 210000
     }, fingerprint)
     await current.getByText('SP-2608128').waitFor()
     await click(current, '浏览表')
-    await current.getByText('SP-2608001', { exact: true }).waitFor()
+    await current.getByText('SP-2608109', { exact: true }).waitFor()
     await current.locator('[title=下一页]').click()
     await current.getByText('第 2 页').waitFor()
     await current.getByLabel('筛选整张表').fill('SP-2608128')

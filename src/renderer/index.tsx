@@ -27,6 +27,7 @@ import {
 import { sampleIds } from '../shared/api'
 import type { Profile, DbObject, Kind } from '../shared/types'
 import { Inspector } from './Inspector'
+import { RemoteEditorProvider } from './RemoteEditor'
 import { Terminal } from './Terminal'
 import { TableBrowser } from './TableBrowser'
 import { Workbench } from './Workbench'
@@ -50,6 +51,12 @@ import './features.css'
 import { TabStrip } from './TabStrip'
 import { TabActions, type TabAction } from './TabActions'
 import './menus.css'
+import { Settings as Gear } from 'lucide-react'
+import { Settings, usePreferences } from './Settings'
+import { ObjectDialog, type ObjectAction } from './ObjectActions'
+import type { TableRequest } from './model'
+import './settings.css'
+import { SchemaCache } from './SchemaCache'
 
 const pier = window.pier
 function Mark() {
@@ -67,13 +74,12 @@ function Mark() {
   )
 }
 function App() {
-  const [light, theme] = useState(localStorage.theme === 'light')
-  const [wrap, wrapTabs] = useState(localStorage.tabLayout === 'wrap')
-  function changeLayout() {
-    localStorage.tabLayout = wrap ? 'single' : 'wrap'
-    wrapTabs(!wrap)
-  }
   const [side, toggle] = useState(true)
+  const prefs = usePreferences(side)
+  const { wrap, changeLayout } = prefs
+  const light = prefs.theme.light
+  const [settings, configure] = useState(false)
+  const [operation, act] = useState<ObjectAction>()
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [online, update] = useState<string[]>([])
   const [busy, spin] = useState<string[]>([])
@@ -110,11 +116,17 @@ function App() {
     setProfiles(list)
     return list
   }
-  async function loadSchema(id: string, database: string) {
-    const key = schemaKey(id, database)
-    const list = await pier.objects({ id, database })
-    catalog((old) => ({ ...old, [key]: list }))
-  }
+  const [schemas] = useState(
+    () => new SchemaCache(pier, (key, list) => catalog((old) => ({ ...old, [key]: list }))),
+  )
+  const loadSchema = useCallback(
+    (id: string, db: string, force = false) => schemas.load(id, db, force),
+    [schemas],
+  )
+  const readColumns = useCallback(
+    (p: Profile, name: string, force = false) => schemas.get(p, name, force),
+    [schemas],
+  )
   async function chooseDatabase(t: Tab, database: string) {
     setTabs((a) =>
       a.map((row) =>
@@ -128,21 +140,27 @@ function App() {
           : row,
       ),
     )
-    if (!objects[schemaKey(t.profile.id, database)])
-      await loadSchema(t.profile.id, database).catch((e) => notify(message(e), true))
+    if (database) await loadSchema(t.profile.id, database).catch((e) => notify(message(e), true))
   }
-  async function refresh(id: string) {
+  async function refresh(id: string, database?: string) {
     try {
+      if (database && profiles.some((p) => p.id === id && p.kind === 'mysql')) {
+        await loadSchema(id, database, true)
+        return
+      }
       const list = await pier.objects(id)
       catalog((prev) => ({ ...prev, [id]: list }))
       const schemas = list.filter((o) => o.type === 'database')
+      // A connection refresh needn't wait for every expanded schema.
       for (const o of schemas) {
         if (
           o.active ||
           objects[schemaKey(id, o.name)] ||
           tabs.some((t) => t.profile.id === id && t.profile.database === o.name)
         )
-          await loadSchema(id, o.name).catch((e) => notify('无法读取 ' + o.name + ' · ' + message(e), true))
+          void loadSchema(id, o.name, true).catch((e) =>
+            notify('无法读取 ' + o.name + ' · ' + message(e), true),
+          )
       }
     } catch (e) {
       notify('读取对象失败 · ' + message(e), true)
@@ -166,7 +184,14 @@ function App() {
     while (used.has('查询 ' + number)) number++
     return '查询 ' + number
   }
-  function append(profile: Profile, obj?: DbObject, fresh = false) {
+  function append(
+    profile: Profile,
+    obj?: DbObject,
+    fresh = false,
+    request?: TableRequest,
+    query = false,
+    field?: string,
+  ) {
     const ssh = profile.kind === 'ssh'
     const sample = profile.id === sampleIds[0] && !fresh && !obj
     const name = ssh
@@ -181,24 +206,37 @@ function App() {
     const tab: Tab = {
       id: crypto.randomUUID(),
       profile,
-      name,
-      objectType: obj?.type,
+      pageSize: query ? prefs.defaults.limit : undefined,
+      name: query ? name + '.sql' : name,
+      request,
+      objectType: query ? undefined : obj?.type,
       object: obj?.name ?? (sample ? 'orders' : undefined),
-      code: fresh ? '' : obj ? inspect(profile, obj) : initial(profile),
+      code: fresh ? '' : obj ? inspect(profile, obj, prefs.defaults, field) : initial(profile),
       auto: !fresh && !ssh,
     }
     setTabs((a) => [...a, tab])
     select(tab.id)
   }
-  async function connect(profile: Profile, obj?: DbObject) {
+  async function connect(
+    profile: Profile,
+    obj?: DbObject,
+    query = false,
+    request?: TableRequest,
+    field?: string,
+  ) {
     if (busy.includes(profile.id)) return
-    const existing = tabs.find(
-      (t) =>
-        !t.detached &&
-        t.profile.id === profile.id &&
-        (!obj || (t.objectType && obj.name === t.object && t.profile.database === profile.database)),
-    )
-    if (existing) return select(existing.id)
+    const existing =
+      !query &&
+      tabs.find(
+        (t) =>
+          !t.detached &&
+          t.profile.id === profile.id &&
+          (!obj || (t.objectType && obj.name === t.object && t.profile.database === profile.database)),
+      )
+    if (existing) {
+      if (request) setTabs((list) => list.map((t) => (t.id === existing.id ? { ...t, request } : t)))
+      return select(existing.id)
+    }
     const gate = gatewayFor(profile, profiles)
     if (
       !online.includes(profile.id) &&
@@ -208,12 +246,14 @@ function App() {
       return open({ type: 'login', p: profile })
     try {
       await ensure(profile)
-      append(profile, obj)
+      if (query && obj && profile.kind === 'mysql') obj = await readColumns(profile, obj.name)
+      append(profile, obj, false, request, query, field)
     } catch (e) {
       notify(message(e), true)
     }
   }
   function clear(id: string, interrupted = false) {
+    schemas.clear(id)
     update((a) => a.filter((k) => k !== id))
     catalog((a) => {
       const next = { ...a }
@@ -278,6 +318,11 @@ function App() {
     const shortcuts = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || document.querySelector('dialog[open]')) return
       const key = e.key.toLowerCase()
+      if (key === ',') {
+        e.preventDefault()
+        configure(true)
+        return
+      }
       if (key === 'tab' && tabs.length) {
         e.preventDefault()
         const ids = ['', ...tabs.map((t) => t.id)]
@@ -367,6 +412,8 @@ function App() {
   }
   return (
     <div
+      data-theme={prefs.theme.id}
+      style={prefs.style}
       className={'app' + (light ? ' light' : '') + (!side ? ' collapsed' : '') + (wrap ? ' wrap-tabs' : '')}
     >
       <header className="titlebar">
@@ -378,7 +425,47 @@ function App() {
             <PanelLeft />
           </button>
         </div>
-        <TabStrip tabs={tabs} active={active} select={select} wrap={wrap} toggle={changeLayout}>
+        <TabStrip
+          tabs={tabs}
+          active={active}
+          select={select}
+          wrap={wrap}
+          toggle={changeLayout}
+          tools={
+            <>
+              <button
+                className="icon"
+                title={p && p.kind !== 'ssh' && !current?.detached ? '新建查询 (Ctrl+T)' : '新建连接'}
+                onClick={newQuery}
+              >
+                <Plus />
+              </button>
+              <div className="grow drag" />
+              <button className="icon" title="切换主题" onClick={prefs.switchTheme}>
+                {light ? <Moon /> : <Sun />}
+              </button>
+              <button
+                className="icon"
+                title="设置 (Ctrl+,)"
+                aria-label="设置"
+                onClick={() => configure(true)}
+              >
+                <Gear />
+              </button>
+              <div className="controls">
+                <button aria-label="最小化" onClick={() => pier.window('minimize')}>
+                  <Minus />
+                </button>
+                <button aria-label="最大化" onClick={() => pier.window('maximize')}>
+                  <Square size={13} />
+                </button>
+                <button aria-label="退出" onClick={() => pier.window('close')}>
+                  <X />
+                </button>
+              </div>
+            </>
+          }
+        >
           <button
             onContextMenu={(e) => tabMenu(e)}
             className={'tab home-tab ' + (!current ? 'active' : '')}
@@ -421,38 +508,13 @@ function App() {
             </div>
           ))}
         </TabStrip>
-        <button
-          className="icon"
-          title={p && p.kind !== 'ssh' && !current?.detached ? '新建查询 (Ctrl+T)' : '新建连接'}
-          onClick={newQuery}
-        >
-          <Plus />
-        </button>
-        <div className="grow drag" />
-        <button
-          className="icon"
-          title="切换主题"
-          onClick={() => {
-            localStorage.theme = light ? 'dark' : 'light'
-            theme(!light)
-          }}
-        >
-          {light ? <Moon /> : <Sun />}
-        </button>
-        <div className="controls">
-          <button aria-label="最小化" onClick={() => pier.window('minimize')}>
-            <Minus />
-          </button>
-          <button aria-label="最大化" onClick={() => pier.window('maximize')}>
-            <Square size={13} />
-          </button>
-          <button aria-label="退出" onClick={() => pier.window('close')}>
-            <X />
-          </button>
-        </div>
       </header>
       {side && (
         <Sidebar
+          readColumns={readColumns}
+          resize={prefs.leftHandle}
+          action={act}
+          defaults={prefs.defaults}
           profiles={profiles}
           online={online}
           objects={objects}
@@ -461,6 +523,8 @@ function App() {
           loadSchema={loadSchema}
           openSchema={(profile, manual) => {
             if (manual) {
+              if (profile.kind === 'mysql' && profile.database)
+                void loadSchema(profile.id, profile.database).catch((e) => notify(message(e), true))
               append(profile, undefined, true)
               return
             }
@@ -485,102 +549,102 @@ function App() {
           refresh={refresh}
         />
       )}
-      <main>
-        {!current && home()}
-        {tabs.map((t) => (
-          <section className="page" key={t.id} hidden={t !== current}>
-            <div className="page-body">
-              {t.profile.kind === 'ssh' ? (
-                <Terminal
-                  sessions={tabs.filter((tab) => tab.profile.kind === 'ssh').map((tab) => tab.profile)}
-                  profile={t.profile}
-                  active={t === current}
-                  notify={notify}
-                />
-              ) : isSql(t.profile) && t.objectType && t.object ? (
-                <TableBrowser
-                  key={t.id}
-                  profile={t.profile}
-                  table={t.object}
-                  objects={objectList(objects, t.profile) || []}
-                  profiles={profiles}
-                  notify={notify}
-                  refresh={refresh}
-                  ensure={ensure}
-                  online={online}
-                  query={() => {
-                    const obj = objectList(objects, t.profile)?.find((o) => o.name === t.object)
-                    if (obj) {
-                      const copy = {
-                        ...t,
+      <RemoteEditorProvider>
+        <main>
+          {!current && home()}
+          {tabs.map((t) => (
+            <section className="page" key={t.id} hidden={t !== current}>
+              <div className="page-body">
+                {t.profile.kind === 'ssh' ? (
+                  <Terminal
+                    appearance={prefs.theme.id}
+                    sessions={tabs.filter((tab) => tab.profile.kind === 'ssh').map((tab) => tab.profile)}
+                    profile={t.profile}
+                    active={t === current}
+                    notify={notify}
+                  />
+                ) : isSql(t.profile) && t.objectType && t.object ? (
+                  <TableBrowser
+                    remember={(object) => schemas.update(t.profile, object)}
+                    defaults={prefs.defaults}
+                    request={t.request}
+                    revision={t.revision}
+                    key={t.id}
+                    profile={t.profile}
+                    table={t.object}
+                    objects={objectList(objects, t.profile) || []}
+                    profiles={profiles}
+                    notify={notify}
+                    refresh={refresh}
+                    ensure={ensure}
+                    online={online}
+                    query={() => {
+                      const obj = objectList(objects, t.profile)?.find((o) => o.name === t.object)
+                      if (obj) void connect(t.profile, obj, true)
+                    }}
+                  />
+                ) : (
+                  <Workbench
+                    newQuery={() => append(t.profile, undefined, true)}
+                    switchProfile={(profile) =>
+                      setTabs((rows) =>
+                        rows.map((item) =>
+                          item.id === t.id
+                            ? {
+                                ...item,
+                                profile,
+                                object: undefined,
+                                name: item.name.startsWith('查询 ') ? item.name : nextQueryName(),
+                                auto: false,
+                              }
+                            : item,
+                        ),
+                      )
+                    }
+                    schemas={objects[t.profile.id] || []}
+                    chooseDatabase={(db) => void chooseDatabase(t, db)}
+                    savers={savers.current}
+                    closing={closing === t.id}
+                    finishClose={(confirmed) => (confirmed ? closeTab(t, true) : setClosing(''))}
+                    markDirty={(value) =>
+                      setTabs((a) => a.map((tab) => (tab.id === t.id ? { ...tab, dirty: value } : tab)))
+                    }
+                    openScript={(code) => {
+                      const copy: Tab = {
                         id: crypto.randomUUID(),
-                        name: t.name + '.sql',
-                        objectType: undefined,
-                        code: inspect(t.profile, obj),
+                        name: nextQueryName(),
+                        profile: t.profile,
+                        code,
+                        detached: t.detached,
                       }
                       setTabs((a) => [...a, copy])
                       select(copy.id)
-                    }
-                  }}
-                />
-              ) : (
-                <Workbench
-                  newQuery={() => append(t.profile, undefined, true)}
-                  switchProfile={(profile) =>
-                    setTabs((rows) =>
-                      rows.map((item) =>
-                        item.id === t.id
-                          ? {
-                              ...item,
-                              profile,
-                              object: undefined,
-                              name: item.name.startsWith('查询 ') ? item.name : nextQueryName(),
-                              auto: false,
-                            }
-                          : item,
-                      ),
-                    )
-                  }
-                  schemas={objects[t.profile.id] || []}
-                  chooseDatabase={(db) => void chooseDatabase(t, db)}
-                  savers={savers.current}
-                  closing={closing === t.id}
-                  finishClose={(confirmed) => (confirmed ? closeTab(t, true) : setClosing(''))}
-                  markDirty={(value) =>
-                    setTabs((a) => a.map((tab) => (tab.id === t.id ? { ...tab, dirty: value } : tab)))
-                  }
-                  openScript={(code) => {
-                    const copy: Tab = {
-                      id: crypto.randomUUID(),
-                      name: nextQueryName(),
-                      profile: t.profile,
-                      code,
-                      detached: t.detached,
-                    }
-                    setTabs((a) => [...a, copy])
-                    select(copy.id)
-                  }}
-                  openTable={(o) => connect(t.profile, o)}
-                  tab={t}
-                  active={t === current}
-                  profiles={profiles}
-                  objects={objectList(objects, t.profile) || []}
-                  notify={notify}
-                  refresh={refresh}
-                  ensure={ensure}
-                  online={online}
-                />
-              )}
-            </div>
-            <Inspector
-              tab={t}
-              active={t === current}
-              objects={objectList(objects, t.profile)}
-              notify={notify}
-            />
-          </section>
-        ))}
-      </main>
+                    }}
+                    openTable={(o) => connect(t.profile, o)}
+                    tab={t}
+                    active={t === current}
+                    profiles={profiles}
+                    objects={objectList(objects, t.profile) || []}
+                    notify={notify}
+                    refresh={refresh}
+                    ensure={ensure}
+                    online={online}
+                  />
+                )}
+              </div>
+              <Inspector
+                readColumns={readColumns}
+                refreshObjects={refresh}
+                resize={prefs.rightHandle}
+                tab={t}
+                active={t === current}
+                objects={objectList(objects, t.profile)}
+                notify={notify}
+              />
+            </section>
+          ))}
+        </main>
+      </RemoteEditorProvider>
       <div className="status">
         <span>
           <i />
@@ -675,6 +739,26 @@ function App() {
         removeTabs={removeTabs}
         disconnect={disconnect}
       />
+      {settings && <Settings prefs={prefs} close={() => configure(false)} />}
+      {operation && (
+        <ObjectDialog
+          action={operation}
+          close={() => act(undefined)}
+          notify={notify}
+          changed={async (profile, name, created) => {
+            const matches = (t: Tab) =>
+              t.profile.id === profile.id &&
+              t.profile.database === profile.database &&
+              t.object === name &&
+              !!t.objectType
+            setTabs((list) => list.map((t) => (matches(t) ? { ...t, revision: (t.revision ?? 0) + 1 } : t)))
+            if (profile.kind === 'mysql')
+              await loadSchema(profile.id, profile.database, true).catch((e) => notify(message(e), true))
+            else await refresh(profile.id)
+            if (created) void connect(profile, { name, type: 'table' }, false, { view: '字段' })
+          }}
+        />
+      )}
       {notice && (
         <button className={'toast ' + (notice.error ? 'error' : '')} onClick={() => toast(undefined)}>
           {notice.error ? <AlertCircle /> : <CheckCircle2 />}

@@ -32,7 +32,10 @@ export function initial(p: Profile) {
       return ''
   }
 }
-export function inspect(p: Profile, o: DbObject) {
+export type TableDefaults = { limit: number; desc: boolean }
+export const tableDefaults: TableDefaults = { limit: 20, desc: true }
+export const pageSizes = [20, 50, 100, 200, 500]
+export function inspect(p: Profile, o: DbObject, defaults = tableDefaults, field?: string) {
   if (p.kind === 'es')
     return (
       'POST /' + encodeURIComponent(o.name) + '/_search\n{\n  "size": 50,\n  "query": { "match_all": {} }\n}'
@@ -49,9 +52,32 @@ export function inspect(p: Profile, o: DbObject) {
     }
     return Object.hasOwn(cmds, o.type) ? cmds[o.type] : 'TYPE ' + key
   }
-  return 'SELECT *\nFROM `' + o.name.replaceAll('`', '``') + '`\nLIMIT 100;'
+  const quote = (name: string) => '`' + name.replaceAll('`', '``') + '`'
+  const keys = (o.columns ?? [])
+    .filter((c) => c.primary)
+    .sort((a, b) => (a.primaryOrder ?? 0) - (b.primaryOrder ?? 0))
+  const order = keys.map((c) => quote(c.name) + (defaults.desc ? ' DESC' : ' ASC')).join(', ')
+  const limit = pageSizes.includes(defaults.limit) ? defaults.limit : tableDefaults.limit
+  return (
+    'SELECT ' +
+    (field ? quote(field) : '*') +
+    '\nFROM ' +
+    quote(o.name) +
+    (order ? '\nORDER BY ' + order : '') +
+    '\nLIMIT ' +
+    limit +
+    ';'
+  )
+}
+export type TableRequest = {
+  view: '数据' | '字段' | '索引' | 'DDL'
+  field?: string
+  transfer?: 'data' | 'schema' | 'import'
 }
 export interface Tab {
+  request?: TableRequest
+  revision?: number
+  pageSize?: number
   id: string
   profile: Profile
   name: string

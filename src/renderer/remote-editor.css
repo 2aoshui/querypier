@@ -1,0 +1,93 @@
+dialog.wide:has(.remote-editor) {
+  width: min(1050px, 92vw);
+  padding-top: 16px;
+}
+dialog:has(.remote-editor) header {
+  margin-bottom: 12px;
+}
+.remote-caption,
+.remote-options,
+.remote-find,
+.remote-message {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.remote-caption {
+  color: var(--secondary);
+  font-family: var(--mono);
+  user-select: text;
+}
+.remote-caption bdi {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: ltr;
+  text-align: left;
+}
+.remote-caption svg {
+  color: var(--accent);
+}
+.remote-caption small {
+  white-space: nowrap;
+}
+.remote-options {
+  padding: 10px 0;
+  color: var(--secondary);
+  gap: 4px;
+}
+.remote-options button {
+  padding: 6px 10px;
+}
+.remote-options .picked {
+  background: var(--focus);
+  color: var(--accent);
+}
+.remote-find input:not([type='checkbox']) {
+  height: 29px;
+  width: 160px;
+}
+.remote-find {
+  gap: 1px;
+}
+.remote-editor .editor,
+.remote-message,
+.remote-log {
+  height: clamp(200px, calc(90vh - 265px), 560px);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.remote-message {
+  justify-content: center;
+  color: var(--muted);
+}
+.remote-content .cm-editor {
+  font-size: 14px;
+}
+.remote-content .cm-lineNumbers .cm-gutterElement {
+  line-height: 24.08px;
+}
+.remote-log {
+  font: 14px/1.7 var(--mono);
+  margin: 0;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow: auto;
+  user-select: text;
+  word-break: break-word;
+}
+.remote-error {
+  padding: 8px 2px;
+  color: var(--red);
+  user-select: text;
+}
+.remote-editor footer {
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.remote-editor .primary small {
+  color: inherit;
+  opacity: 0.8;
+}

@@ -104,8 +104,12 @@ export function serializeExport({ columns, rows }: Grid, format: Format): string
       2,
     )
   }
-  return stringify([columns, ...rows], {
-    bom: true,
+  return csvRows([columns, ...rows], true)
+}
+
+export function csvRows(rows: Cell[][], bom = false) {
+  return stringify(rows, {
+    bom,
     record_delimiter: 'windows',
     quoted_empty: true,
     escape_formulas: true,

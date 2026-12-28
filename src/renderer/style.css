@@ -10,7 +10,8 @@
     sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-.app {
+.app,
+.swatch {
   --bg: #14161c;
   --panel: #191c23;
   --bar: #1c1f27;
@@ -34,6 +35,8 @@
   --mono: 'Cascadia Mono', Consolas, monospace;
   --width: clamp(242px, 19vw, 306px);
   color-scheme: dark;
+}
+.app {
   color: var(--text);
   background: var(--bg);
   display: grid;
@@ -128,7 +131,7 @@ button.primary {
   padding: 8px 15px;
 }
 button.primary:hover:enabled {
-  background: #9177fa;
+  background: color-mix(in srgb, var(--brand) 90%, white);
   color: white;
 }
 button.icon {
@@ -162,7 +165,7 @@ nav {
 }
 .brand {
   flex: none;
-  width: var(--width);
+  width: min(246px, var(--width));
   padding: 0 12px 0 18px;
   display: flex;
   align-items: center;

@@ -19,6 +19,7 @@ const operators: Record<FilterOp, string> = {
 export type Tool = '筛选' | '排序' | '列'
 export const tools = { 筛选: Filter, 排序: ArrowDownUp, 列: Columns3 }
 interface Props {
+  defaultDesc: boolean
   mode: Tool
   options: Browse
   columns: string[]
@@ -27,7 +28,7 @@ interface Props {
   hidden: string[]
   hide: (v: string[]) => void
 }
-export function TableTools({ mode, options, columns, apply, busy, hidden, hide }: Props) {
+export function TableTools({ defaultDesc, mode, options, columns, apply, busy, hidden, hide }: Props) {
   const create = (): FilterRule => ({ field: columns[0], op: 'eq', value: '' })
   const [rules, set] = useState<FilterRule[]>(options.rules?.length ? options.rules : [create()])
   const [combine, change] = useState(options.combine ?? 'all')
@@ -70,7 +71,7 @@ export function TableTools({ mode, options, columns, apply, busy, hidden, hide }
             <option value="desc">降序</option>
           </select>
           <div className="grow" />
-          <button disabled={busy} onClick={() => apply({ sort: undefined, desc: false })}>
+          <button disabled={busy} onClick={() => apply({ sort: undefined, desc: defaultDesc })}>
             默认顺序
           </button>
           <button disabled={busy} className="primary" onClick={() => apply({ sort, desc })}>

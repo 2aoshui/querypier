@@ -226,12 +226,25 @@ function setup(win: BrowserWindow) {
           tunnels.delete(id)
         }
     },
+    changeTable: (id, change, expected) => data.call('changeTable', id, change, expected),
+    async exportTable(id, table, format) {
+      if (!['sql', 'csv', 'json'].includes(format)) throw Error('导出格式无效')
+      const name = table.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 100)
+      const path = await destination(format === 'sql' ? '导出表结构' : '导出全部数据', name + '.' + format, [
+        format,
+      ])
+      if (path) {
+        const rows = await data.call<number>('exportTable', id, table, format, path)
+        return { path, rows }
+      }
+    },
     design: (id, table, change, expected) => data.call('design', id, table, change, expected),
     details: (id, table) => data.call('details', id, table),
     browse: (id, options) => data.call('browse', id, options),
     writeRow: (id, change) => data.call('writeRow', id, change),
     redisEntry: (id, key) => data.call('redisEntry', id, key),
     redisChange: (id, change) => data.call('redisChange', id, change),
+    columns: (id, table) => data.call('columns', id, table),
     objects: (id) => data.call('objects', id),
     query: (id, q) => data.call('query', id, q),
     sync: (id, target, table, mode, fingerprint) => data.call('sync', id, target, table, mode, fingerprint),
@@ -288,6 +301,8 @@ function setup(win: BrowserWindow) {
     async sendLine(ids, text) {
       sendLine(shells, ids, text)
     },
+    readRemote: (id, dir, name, tail) => shell(id).readRemote(dir, name, tail),
+    saveRemote: (id, dir, name, text, version) => shell(id).saveRemote(dir, name, text, version),
     changeFile: (id, path, change) => shell(id).changeFile(path, change),
     localFiles: (id, folder) => transfers.list(shell(id), folder),
     transfer: (id, job) =>
@@ -320,8 +335,8 @@ function setup(win: BrowserWindow) {
     const choice = dialog.showMessageBoxSync(win, {
       type: 'warning',
       title: 'QueryPier',
-      message: '仍有查询尚未保存',
-      detail: '继续关闭或刷新窗口会丢失这些更改。可先返回编辑器，按 Ctrl+S 保存查询。',
+      message: '仍有查询或文件尚未保存',
+      detail: '继续关闭或刷新窗口会丢失这些更改。请先返回编辑器保存或复制内容。',
       buttons: ['继续编辑', '放弃更改'],
       defaultId: 0,
       cancelId: 0,

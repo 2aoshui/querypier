@@ -73,12 +73,14 @@ export function ExportMenu({ grid, notify, label = '导出' }: { grid: Grid; not
 }
 
 export function Result({
+  initialSize = 50,
   result,
   busy,
   error,
   ms,
   notify,
 }: {
+  initialSize?: number
   result?: Grid
   busy: boolean
   error: string
@@ -88,7 +90,7 @@ export function Result({
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ index: number; up: boolean }>()
   const [page, setPage] = useState(0)
-  const [size, setSize] = useState(50)
+  const [size, setSize] = useState(initialSize)
   const matches = useMemo(() => {
     let rows = result?.rows || []
     if (search)
@@ -236,7 +238,7 @@ export function Result({
                 setSize(Number(e.target.value))
               }}
             >
-              {[20, 50, 100, 500].map((n) => (
+              {[20, 50, 100, 200, 500].map((n) => (
                 <option value={n} key={n}>
                   {n} 行 / 页
                 </option>

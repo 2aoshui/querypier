@@ -1,0 +1,325 @@
+[data-theme='ocean'] {
+  --bg: #101b2c;
+  --tab: #0c1625;
+  --input: #0d1928;
+  --panel: #142236;
+  --bar: #172941;
+  --border: #243850;
+  --line: #354d69;
+  --text: #e5f0ff;
+  --secondary: #bbcee6;
+  --muted: #91a9c9;
+  --dim: #7993b7;
+  --accent: #76c5ff;
+  --brand: #266ac2;
+  --focus: #1b4163;
+  --hover: #203651;
+  --green: #55d9bb;
+  --keyword: #8ebdff;
+  --blue: #66d6ea;
+}
+[data-theme='pine'] {
+  --bg: #101c1b;
+  --tab: #0d1716;
+  --input: #0f1a18;
+  --panel: #152421;
+  --bar: #1a2b28;
+  --border: #273d38;
+  --line: #3b544d;
+  --text: #e2f3eb;
+  --secondary: #bcd5cb;
+  --muted: #92afa6;
+  --dim: #7f9e95;
+  --accent: #60dab0;
+  --brand: #127958;
+  --focus: #1a4236;
+  --hover: #223933;
+  --green: #7fd9ad;
+  --keyword: #86d6bf;
+  --blue: #80cbdc;
+}
+[data-theme='sand'] {
+  --bg: #fffdf8;
+  --tab: #f6efe3;
+  --panel: #faf6ed;
+  --bar: #f3ecdf;
+  --input: #fffefb;
+  --border: #e9dfce;
+  --line: #d7c9b7;
+  --text: #362d26;
+  --secondary: #675641;
+  --muted: #7d6c58;
+  --dim: #8f7c63;
+  --accent: #a94f23;
+  --brand: #ac5325;
+  --focus: #fbe4ce;
+  --hover: #f4e9d8;
+  --keyword: #954629;
+  --number: #9a4d12;
+  --green: #1b775f;
+}
+[data-theme='ice'] {
+  --bg: #fcfdff;
+  --tab: #e8f0fa;
+  --panel: #f1f6fc;
+  --bar: #eaf2fc;
+  --input: #fff;
+  --border: #d6e2f0;
+  --line: #c2d1e4;
+  --text: #182c45;
+  --secondary: #415d7b;
+  --muted: #607794;
+  --dim: #6984a5;
+  --accent: #175fad;
+  --brand: #236bcc;
+  --focus: #d9eaff;
+  --hover: #e1edf9;
+  --keyword: #2a55ad;
+  --number: #a24b1d;
+  --green: #14785c;
+}
+
+/* Native popups on Windows can inherit light text without inheriting the dark background. */
+select option,
+select optgroup {
+  background-color: var(--input);
+  color: var(--text);
+}
+select option:disabled {
+  color: var(--dim);
+}
+@supports (appearance: base-select) {
+  select:not([multiple]),
+  select:not([multiple])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple]) {
+    align-items: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    gap: 7px;
+  }
+  select::picker-icon {
+    color: var(--muted);
+    font-size: 10px;
+    flex: none;
+  }
+  select:not([multiple])::picker(select) {
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    box-shadow: 0 7px 22px #0004;
+    margin-block: 3px;
+    padding: 4px;
+    max-height: min(45vh, 330px);
+    max-width: min(600px, 95vw);
+    overflow: auto;
+    font: inherit;
+  }
+  select:not([multiple]) option {
+    background: var(--panel);
+    padding: 6px 10px;
+    gap: 8px;
+    min-height: 29px;
+    border-radius: 4px;
+    color: var(--text);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+  }
+  select:not([multiple]) option:checked {
+    background: var(--focus);
+    color: var(--accent);
+  }
+  select:not([multiple]) option:enabled:is(:focus, :hover) {
+    background: var(--hover);
+    color: var(--text);
+    outline: none;
+  }
+  select:not([multiple]) option:disabled {
+    color: var(--dim);
+    cursor: default;
+  }
+}
+aside,
+.inspector {
+  position: relative;
+}
+.app .inspector {
+  width: var(--right-width);
+}
+.panel-divider {
+  position: absolute;
+  inset-block: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 8;
+  outline: none;
+}
+.divider-left {
+  right: 0;
+}
+.divider-right {
+  left: 0;
+}
+.panel-divider::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 1px;
+  width: 2px;
+  transition: background 0.12s;
+}
+.divider-left::before {
+  inset-inline-start: auto;
+  right: 1px;
+}
+.panel-divider:is(:hover, :focus-visible, :active)::before {
+  background: var(--accent);
+}
+.app:has(.panel-divider:active) * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.preferences h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 13px;
+  margin: 17px 0 10px;
+}
+.preferences h3 svg {
+  color: var(--accent);
+}
+.preferences p {
+  font-size: 12px;
+  margin-top: 9px;
+}
+.themes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 9px;
+}
+.themes button {
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12px;
+}
+.themes button[aria-pressed='true'] {
+  background: var(--focus);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.themes button > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.swatch {
+  display: grid;
+  grid-template-columns: 25% auto;
+  grid-template-rows: repeat(3, 1fr);
+  column-gap: 10px;
+  align-items: center;
+  background: var(--bg);
+  height: 44px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.swatch i {
+  grid-row: 1/-1;
+  background: var(--panel);
+  height: 100%;
+  border-right: 1px solid var(--line);
+  box-shadow: inset 0 8px var(--brand);
+}
+.swatch b {
+  grid-column: 2;
+  height: 4px;
+  background: var(--accent);
+  width: 65%;
+  border-radius: 3px;
+}
+.swatch b:nth-of-type(2) {
+  width: 80%;
+  background: var(--secondary);
+}
+.swatch b:last-child {
+  width: 47%;
+  background: var(--green);
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 7px 0;
+  color: var(--secondary);
+}
+.setting-row small {
+  margin-left: 12px;
+}
+.preferences .segments {
+  background: var(--input);
+  border-radius: 6px;
+  padding: 3px;
+  gap: 2px;
+}
+.preferences .segments .chosen {
+  color: var(--accent);
+  background: var(--focus);
+}
+.preferences .segments button {
+  padding: 4px 12px;
+}
+.new-columns {
+  max-height: 38vh;
+  overflow: auto;
+}
+.new-columns > div {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  grid-template-columns: minmax(110px, 1fr) minmax(118px, 1fr) repeat(3, 42px) 32px;
+  padding: 6px 0;
+}
+.new-columns > div:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+.new-columns b {
+  font-weight: 500;
+}
+.new-columns input[type='checkbox'] {
+  margin-left: 5px;
+}
+.table-operation > button {
+  align-self: flex-start;
+}
+.table-operation .row-target {
+  user-select: text;
+}
+button.primary.danger-confirm {
+  background: #be3349;
+}
+.app tr.located td {
+  background: var(--focus);
+  color: var(--accent);
+}
+.app .context-menu:has(button:nth-child(12)) button {
+  padding: 5px 10px;
+}
+.app .context-menu small {
+  margin-left: 18px;
+}

@@ -14,11 +14,21 @@ import {
   LockKeyhole,
   CodeXml,
 } from 'lucide-react'
-import type { DesignChange, DesignPlan, Profile, TablePage, TableDetails, Field } from '../shared/types'
+import type {
+  DesignChange,
+  DesignPlan,
+  Profile,
+  TablePage,
+  TableDetails,
+  Field,
+  DbObject,
+} from '../shared/types'
 import { dbTarget, message, type Notify } from './model'
 import { Modal, Engine } from './Dialogs'
 
 type Props = {
+  request?: import('./model').TableRequest
+  metadata?: DbObject
   profile: Profile
   table: string
   page: TablePage
@@ -35,8 +45,20 @@ const labels = {
   editIndex: '编辑索引',
   dropIndex: '删除索引',
 }
-export function Design({ profile, table, page, view, notify, changed }: Props) {
+export function indexChange(i?: Index): DesignChange {
+  return {
+    op: i ? 'editIndex' : 'addIndex',
+    original: i?.name,
+    name: i?.name ?? '',
+    columns: i?.columns ?? [],
+    unique: i?.unique ?? false,
+  }
+}
+export function Design({ request, metadata, profile, table, page, view, notify, changed }: Props) {
   const [mode, select] = useState<'字段' | '索引' | 'DDL'>('字段')
+  useEffect(() => {
+    if (request && request.view !== '数据') select(request.view)
+  }, [request])
   const [target, edit] = useState<DesignChange>()
   const [info, show] = useState<TableDetails>()
   const [error, report] = useState('')
@@ -55,7 +77,7 @@ export function Design({ profile, table, page, view, notify, changed }: Props) {
     return () => {
       live = false
     }
-  }, [profile.id, profile.database, table, page])
+  }, [profile.id, profile.database, table, page, metadata])
   const mysql = profile.kind === 'mysql'
   function column(f?: Field) {
     edit({
@@ -71,13 +93,7 @@ export function Design({ profile, table, page, view, notify, changed }: Props) {
     })
   }
   function index(i?: Index) {
-    edit({
-      op: i ? 'editIndex' : 'addIndex',
-      original: i?.name,
-      name: i?.name || '',
-      columns: i?.columns || [],
-      unique: !!i?.unique,
-    })
+    edit(indexChange(i))
   }
   return (
     <>
@@ -144,7 +160,14 @@ export function Design({ profile, table, page, view, notify, changed }: Props) {
                 {page.fields.map((f, i) => {
                   const locked = f.pk > 0 || f.generated || f.auto
                   return (
-                    <tr key={f.name} onDoubleClick={() => !view && !locked && column(f)}>
+                    <tr
+                      key={f.name}
+                      className={request?.field === f.name ? 'located' : ''}
+                      ref={(el) => {
+                        if (el && request?.field === f.name) el.scrollIntoView({ block: 'center' })
+                      }}
+                      onDoubleClick={() => !view && !locked && column(f)}
+                    >
                       <td className="ordinal">{i + 1}</td>
                       <td>
                         {!!f.pk && <KeyRound size={13} />} {f.name}
@@ -235,7 +258,7 @@ export function Design({ profile, table, page, view, notify, changed }: Props) {
         </div>
       )}
       {target && (
-        <Editor
+        <DesignEditor
           initial={target}
           profile={profile}
           table={table}
@@ -252,7 +275,7 @@ export function Design({ profile, table, page, view, notify, changed }: Props) {
   )
 }
 
-function Editor({
+export function DesignEditor({
   initial,
   profile,
   table,

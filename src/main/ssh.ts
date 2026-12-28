@@ -3,6 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Client, type ClientChannel, type HostVerifier } from 'ssh2'
 import type { Profile, FileChange, DirectoryListing, Usage } from '../shared/types'
+import { textOperations } from './ssh-text'
 import { fileOperations } from './ssh-files'
 import { linuxMonitor } from './ssh-monitor'
 
@@ -13,7 +14,7 @@ export interface SshOptions {
   onClose: (reason: string) => void
 }
 
-export interface SshSession {
+export interface SshSession extends ReturnType<typeof textOperations> {
   database(host: string, port: number): Promise<ClientChannel>
   start(cols: number, rows: number): Promise<void>
   writable(): boolean
@@ -129,6 +130,7 @@ export async function openSsh(profile: Profile, options: SshOptions): Promise<Ss
 
   return {
     ...fileOperations(client),
+    ...textOperations(client),
     database(host, port) {
       return new Promise((resolve, reject) => {
         if (closed) return reject(Error('SSH 跳板已断开'))

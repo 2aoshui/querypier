@@ -5,12 +5,15 @@ import type {
   Grid,
   SyncPlan,
   DesignChange,
+  TableChange,
+  TableFormat,
   DesignPlan,
   GroupChange,
   Usage,
   TableDetails,
   DirectoryListing,
   FileChange,
+  RemoteText,
   QuickCommand,
   TransferRequest,
   TransferReport,
@@ -36,8 +39,15 @@ export interface Services {
   test(profile: Profile, sshPassword?: string): Promise<void>
   connect(id: string, password?: string, sshPassword?: string): Promise<void>
   disconnect(id: string): Promise<void>
+  columns(id: { id: string; database: string }, table: string): Promise<DbObject>
   objects(id: DbTarget): Promise<DbObject[]>
   query(id: DbTarget, sql: string): Promise<Grid>
+  changeTable(id: DbTarget, change: TableChange, expected?: string): Promise<DesignPlan>
+  exportTable(
+    id: DbTarget,
+    table: string,
+    format: TableFormat,
+  ): Promise<{ path: string; rows: number } | undefined>
   design(id: DbTarget, table: string, change: DesignChange, expected?: string): Promise<DesignPlan>
   details(id: DbTarget, table: string): Promise<TableDetails>
   browse(id: DbTarget, options: Browse): Promise<TablePage>
@@ -64,6 +74,8 @@ export interface Services {
   removeCommand(id: string): Promise<QuickCommand[]>
   sendLine(ids: string[], text: string): Promise<void>
   list(id: string, path: string): Promise<DirectoryListing>
+  readRemote(id: string, dir: string, name: string, tail: boolean): Promise<RemoteText>
+  saveRemote(id: string, dir: string, name: string, text: string, version: string): Promise<RemoteText>
   changeFile(id: string, path: string, change: FileChange): Promise<void>
   localFiles(id: string, folder?: string[]): Promise<DirectoryListing | undefined>
   transfer(id: string, job: TransferRequest): Promise<TransferReport | undefined>
@@ -97,7 +109,10 @@ export const calls = [
   'connect',
   'disconnect',
   'objects',
+  'columns',
   'query',
+  'changeTable',
+  'exportTable',
   'design',
   'details',
   'browse',
@@ -118,6 +133,8 @@ export const calls = [
   'removeCommand',
   'sendLine',
   'list',
+  'readRemote',
+  'saveRemote',
   'changeFile',
   'localFiles',
   'transfer',

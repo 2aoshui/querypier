@@ -23,8 +23,7 @@ import {
 } from 'lucide-react'
 import type { Browse, DbObject, Profile, TablePage } from '../shared/types'
 import type { Ensure, Notify } from './model'
-import { message } from './model'
-import { dbTarget } from './model'
+import { message, dbTarget, pageSizes, type TableDefaults } from './model'
 import { TableTools, tools, type Tool } from './TableTools'
 import { Design } from './Design'
 import './design.css'
@@ -33,18 +32,26 @@ import { RowDialog, type Edit } from './RowDialog'
 import { CellDisplay, ExportMenu } from './Result'
 
 interface Props {
+  request?: import('./model').TableRequest
+  revision?: number
+  remember: (object: DbObject) => void
+  defaults: TableDefaults
   profile: Profile
   table: string
   objects: DbObject[]
   profiles: Profile[]
   notify: Notify
-  refresh: (id: string) => Promise<void>
+  refresh: (id: string, database?: string) => Promise<void>
   ensure: Ensure
   online: string[]
   query: () => void
 }
 
 export function TableBrowser({
+  defaults,
+  request,
+  revision,
+  remember,
   profile,
   table,
   objects,
@@ -55,18 +62,18 @@ export function TableBrowser({
   online,
   query,
 }: Props) {
-  const [options, update] = useState<Browse>({ table, limit: 50, offset: 0 })
+  const [options, update] = useState<Browse>({ table, ...defaults, offset: 0 })
   const [filter, search] = useState('')
   const [field, choose] = useState('')
   const [page, show] = useState<TablePage>()
   const [error, report] = useState('')
   const [tool, openTool] = useState<Tool>()
   const [hidden, hide] = useState<string[]>([])
-  const [schema, toggle] = useState(false)
+  const [schema, toggle] = useState(!!request && request.view !== '数据')
   const [busy, wait] = useState(false)
   const [active, select] = useState<number>()
   const [edit, open] = useState<Edit>()
-  const [action, transfer] = useState<'data' | 'import'>()
+  const [action, transfer] = useState<'data' | 'schema' | 'import'>()
   const seq = useRef(0)
   const [previous, setPrevious] = useState<number[]>([])
   const scroller = useRef<HTMLDivElement>(null)
@@ -85,6 +92,17 @@ export function TableBrowser({
       if (!data.rows.length && next.offset > 0) return void load({ ...next, offset: 0 })
       setPrevious(next.offset ? history : [])
       show(data)
+      if (profile.kind === 'mysql')
+        remember({
+          name: table,
+          type: 'table',
+          columns: data.fields.map((c) => ({
+            name: c.name,
+            type: c.type,
+            primary: c.pk > 0,
+            ...(c.pk ? { primaryOrder: c.pk } : {}),
+          })),
+        })
       update(next)
       if (scroller.current) scroller.current.scrollTop = 0
     } catch (e) {
@@ -101,7 +119,12 @@ export function TableBrowser({
     return () => {
       seq.current++
     }
-  }, [id, table])
+  }, [id, table, revision])
+  useEffect(() => {
+    if (!request) return
+    toggle(request.view !== '数据')
+    if (request.transfer) transfer(request.transfer)
+  }, [request])
   function apply() {
     void load({ ...options, offset: 0, search: filter, field })
   }
@@ -110,7 +133,7 @@ export function TableBrowser({
     hide([])
     search('')
     choose('')
-    void load({ table, offset: 0, limit: options.limit })
+    void load({ table, offset: 0, limit: options.limit, desc: defaults.desc })
   }
   const original = objects.find((o) => o.name === table)
   const next = page?.rows.length || 0
@@ -134,7 +157,7 @@ export function TableBrowser({
           disabled={busy}
           onClick={() => {
             void load(options)
-            void refresh(id)
+            void refresh(id, profile.database)
           }}
         >
           <RefreshCw className={busy ? 'spin' : ''} />
@@ -224,6 +247,7 @@ export function TableBrowser({
       )}
       {!schema && page && tool && (
         <TableTools
+          defaultDesc={defaults.desc}
           key={tool}
           mode={tool}
           options={options}
@@ -255,6 +279,8 @@ export function TableBrowser({
         </div>
       ) : schema ? (
         <Design
+          request={request}
+          metadata={original}
           profile={profile}
           table={table}
           page={page}
@@ -262,7 +288,7 @@ export function TableBrowser({
           notify={notify}
           changed={() => {
             reset()
-            void refresh(id)
+            void refresh(id, profile.database)
           }}
         />
       ) : (
@@ -282,14 +308,15 @@ export function TableBrowser({
                             ...options,
                             offset: 0,
                             sort: f.name,
-                            desc: options.sort === f.name ? !options.desc : false,
+                            desc: options.sort === f.name || (!options.sort && f.pk) ? !options.desc : false,
                           })
                         }
                       >
                         <span>
                           {!!f.pk && <KeyRound size={13} />}
                           {f.name}
-                          {options.sort === f.name && (options.desc ? <ArrowDown /> : <ArrowUp />)}
+                          {(options.sort ? options.sort === f.name : !!f.pk) &&
+                            (options.desc ? <ArrowDown /> : <ArrowUp />)}
                         </span>
                         <small>{f.type || '—'}</small>
                       </th>
@@ -352,7 +379,7 @@ export function TableBrowser({
               aria-label="表格每页行数"
               onChange={(e) => void load({ ...options, offset: 0, limit: Number(e.target.value) })}
             >
-              {[20, 50, 100, 200, 500].map((n) => (
+              {pageSizes.map((n) => (
                 <option key={n} value={n}>
                   {n} 行 / 页
                 </option>

@@ -437,7 +437,7 @@ type ToolProps = {
   table?: string
   close: () => void
   notify: Notify
-  refresh: (id: string) => Promise<void>
+  refresh: (id: string, database?: string) => Promise<void>
   ensure: Ensure
   online: string[]
 }
@@ -715,7 +715,7 @@ export function Transfer({
       if (!preview) return plan(result)
       notify('同步完成 · ' + result.summary)
       close()
-      await refresh(dest.id)
+      await refresh(dest.id, dest.database)
     })
   }
   return (

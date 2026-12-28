@@ -103,6 +103,9 @@ export class SQLite {
     }
   }
 
+  async *scan(sql: string) {
+    for (const row of singleStatement(this.db, sql).iterate()) yield (row as unknown as unknown[]).map(asCell)
+  }
   async query(sql: string, forSync = false): Promise<Grid> {
     const stmt = singleStatement(this.db, sql)
     const out = result(forSync ? MAX_ROWS : DISPLAY_ROWS, forSync)
@@ -175,6 +178,9 @@ export class SQLite {
     if (params.length && Number(info.changes) !== 1) throw new Error('实际写入行数不符，请检查约束和触发器')
   }
 
+  async clear(sql: string) {
+    return String(singleStatement(this.db, sql).run().changes)
+  }
   async identity() {
     return this.path === ':memory:' ? this.instanceId : realpathSync.native(this.path)
   }
@@ -220,6 +226,11 @@ export class MySQL {
     await this.connection.promise().ping()
   }
 
+  async *scan(sql: string) {
+    if (this.failure) throw this.failure
+    const stream = this.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 })
+    for await (const row of stream) yield (row as unknown[]).map(asCell)
+  }
   query(sql: string, forSync = false): Promise<Grid> {
     if (this.failure) return Promise.reject(this.failure)
     const out = result(forSync ? MAX_ROWS : DISPLAY_ROWS, forSync)
@@ -252,6 +263,16 @@ export class MySQL {
     const [rows] = await this.connection.promise().query<RowDataPacket[]>('SELECT DATABASE() AS db')
     this.selected = String(rows[0].db ?? '')
     return this.selected
+  }
+  async tables(database: string) {
+    if (!database) throw Error('请先选择数据库')
+    const [rows] = await this.connection
+      .promise()
+      .query<RowDataPacket[]>({ sql: 'SHOW FULL TABLES FROM ' + quote(database), rowsAsArray: true })
+    return rows.map((row) => ({
+      name: String(row[0]),
+      type: String(row[1]).includes('VIEW') ? 'view' : 'table',
+    }))
   }
   async databases() {
     const current = await this.currentDatabase()
@@ -322,6 +343,11 @@ export class MySQL {
     } else await this.connection.promise().query(sql)
   }
 
+  async clear(sql: string) {
+    const [info] = await this.connection.promise().query<ResultSetHeader>(sql)
+    if (info.warningStatus) throw Error('MySQL 清空表时出现警告，操作已中止')
+    return String(info.affectedRows)
+  }
   async identity() {
     const [rows] = await this.connection
       .promise()

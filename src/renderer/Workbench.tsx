@@ -46,7 +46,7 @@ type Props = {
   profiles: Profile[]
   objects: DbObject[]
   notify: Notify
-  refresh: (id: string) => Promise<void>
+  refresh: (id: string, database?: string) => Promise<void>
   ensure: Ensure
   openTable: (o: DbObject) => void
   online: string[]
@@ -126,7 +126,8 @@ export function Workbench({
       time(Math.round(performance.now() - start))
       show(grid)
       if (!relational && requiresConfirmation(p, q)) void refresh(p.id)
-      if (relational && /^(CREATE|DROP|ALTER|USE|RENAME|ATTACH|DETACH)\b/i.test(q)) void refresh(p.id)
+      if (relational && /^(CREATE|DROP|ALTER|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(q))
+        void refresh(p.id, /^(?:CREATE|DROP|ALTER)\s+(?:DATABASE|SCHEMA)\b/i.test(q) ? undefined : p.database)
     } catch (e) {
       report(message(e))
     } finally {
@@ -176,7 +177,12 @@ export function Workbench({
     } else void execute(q)
   }
   useEffect(() => {
-    if (tab.auto) void execute(tab.code)
+    if (!tab.auto) return
+    if (p.kind === 'mysql' && !p.database && tab.code === 'SHOW DATABASES;' && schemas.length) {
+      show({ columns: ['Database'], rows: schemas.map((o) => [o.name]) })
+      return
+    }
+    void execute(tab.code)
   }, [tab.id])
   async function format() {
     try {
@@ -477,7 +483,15 @@ export function Workbench({
             setHeight(Math.min(78, Math.max(14, (100 * (e.clientY - box.top)) / box.height)))
           }}
         />
-        <Result key={version} result={result} busy={busy} ms={ms} error={err} notify={notify} />
+        <Result
+          initialSize={tab.pageSize}
+          key={version}
+          result={result}
+          busy={busy}
+          ms={ms}
+          error={err}
+          notify={notify}
+        />
       </div>
       {closing && (
         <Modal

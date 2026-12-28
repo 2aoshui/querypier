@@ -1,5 +1,10 @@
-import { useState, useEffect, useRef, type MouseEvent } from 'react'
+import { RemoteEditorContext } from './RemoteEditor'
+import { useContext, useState, useEffect, useRef, type MouseEvent } from 'react'
 import {
+  Activity,
+  Eye,
+  Link2,
+  Link2Off,
   ChevronDown,
   ChevronRight,
   ArrowLeft,
@@ -34,6 +39,8 @@ import { Modal } from './Dialogs'
 import { FolderTree, FileGrid, parent, child, type Branches } from './FileGrid'
 
 interface Props {
+  cwd: string
+  active: boolean
   id: string
   open: boolean
   height: number
@@ -44,8 +51,13 @@ interface Props {
 type Operation = { dir: string; change: FileChange }
 const dirs = (a: RemoteFile[]) => a.filter((f) => f.type === 'directory')
 
-export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
+export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fill }: Props) {
+  const openFile = useContext(RemoteEditorContext)
+  const [editing, setEditing] = useState(false)
   const [remote, setRemote] = useState<DirectoryListing>()
+  const [home, saveHome] = useState('')
+  const [follow, track] = useState(() => localStorage.getItem('ssh-follow-' + id) !== 'off')
+  const lastPath = useRef('')
   const [entry, setEntry] = useState('')
   const path = remote?.path || ''
   const [branches, setTree] = useState<Branches>(new Map())
@@ -100,6 +112,7 @@ export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
         }
       }
       remember((a) => [data.path, ...a.filter((s) => s !== data.path)].slice(0, 18))
+      if (target === '.') saveHome(data.path)
       setRemote(data)
       setEntry(data.path)
       select([])
@@ -138,6 +151,17 @@ export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
       unsubscribe()
     }
   }, [id])
+  useEffect(() => {
+    if (!follow) {
+      lastPath.current = ''
+      return
+    }
+    if (!active || !open || !cwd || busy || operation || menu || editing || !home) return
+    const target = cwd === '~' ? home : cwd.startsWith('~/') ? child(home, cwd.slice(2)) : cwd
+    if (lastPath.current === target) return
+    lastPath.current = target
+    if (target !== path) void visit(target)
+  }, [cwd, follow, active, open, home, busy, operation, menu, path, editing])
   async function fold(dir: string) {
     const close = expanded.has(dir)
     if (!close && !branches.has(dir)) {
@@ -223,6 +247,19 @@ export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
       ...recent.slice(0, 10).map((p) => ({ label: p, icon: Folder, run: () => visit(p) })),
     ])
   }
+  function openText(name: string, mode: 'view' | 'edit' | 'tail') {
+    setEditing(true)
+    openFile({
+      id,
+      dir: path,
+      name,
+      mode,
+      closed: () => setEditing(false),
+      saved: () => {
+        if (still.current) void visit(path)
+      },
+    })
+  }
   function context(e: MouseEvent, dir: string, file?: RemoteFile) {
     e.preventDefault()
     e.stopPropagation()
@@ -237,7 +274,13 @@ export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
         { label: stars.includes(full) ? '取消收藏' : '收藏目录', icon: Star, run: () => star(full) },
       )
     if (file?.type === 'file')
-      items.push({ label: '下载文件', icon: Download, run: () => transfer('down', [file.name]) })
+      items.push(
+        { label: '查看文件', icon: Eye, hint: '双击', run: () => openText(file.name, 'view') },
+        { label: '编辑文件', icon: Pencil, run: () => openText(file.name, 'edit') },
+        { label: '实时追踪', icon: Activity, run: () => openText(file.name, 'tail') },
+        null,
+        { label: '下载文件', icon: Download, run: () => transfer('down', [file.name]) },
+      )
     items.push(
       {
         label: '复制路径',
@@ -340,6 +383,19 @@ export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
               onClick={() => showTree(!tree)}
             >
               <PanelLeft />
+            </button>
+            <button
+              aria-label="跟随终端目录"
+              title={follow ? '已跟随终端目录，点击暂停' : '跟随终端目录'}
+              aria-pressed={follow}
+              className={follow ? 'tool-active' : ''}
+              onClick={() => {
+                localStorage.setItem('ssh-follow-' + id, follow ? 'off' : 'on')
+                track(!follow)
+              }}
+            >
+              {follow ? <Link2 /> : <Link2Off />}
+              <span>跟随</span>
             </button>
             <button
               title="双栏文件管理"
@@ -536,6 +592,7 @@ export function RemoteFiles({ id, open, height, toggle, notify, fill }: Props) {
               ) : remote ? (
                 <FileGrid
                   key={path}
+                  preview={(name) => openText(name, 'view')}
                   files={remote.files}
                   busy={!!busy}
                   filter={filter}

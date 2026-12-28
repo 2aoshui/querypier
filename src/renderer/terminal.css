@@ -78,7 +78,7 @@
 .ssh-screen {
   flex: 1;
   position: relative;
-  background: #11131a;
+  background: var(--tab);
   min-height: 0;
   overflow: hidden;
 }
@@ -90,7 +90,7 @@
   height: 100%;
 }
 .ssh-xterm .xterm .xterm-viewport {
-  background-color: #11131a;
+  background-color: var(--tab);
 }
 .ssh-xterm .xterm textarea.xterm-helper-textarea {
   border: none;
@@ -104,12 +104,12 @@
   justify-content: center;
   gap: 12px;
   padding: 16px;
-  color: #e5e7f2;
-  background: #11131a;
+  color: var(--text);
+  background: var(--tab);
 }
 .ssh-failure button {
-  background: #302d4d;
-  color: #c6bfff;
+  background: var(--focus);
+  color: var(--accent);
 }
 
 .ssh-indicator {
@@ -167,7 +167,7 @@
 .ssh-workbench .ssh-send:enabled:hover,
 .ssh-workbench .ssh-upload:enabled:hover,
 .ssh-workbench .file-get:enabled:hover {
-  background: #9078f9;
+  background: color-mix(in srgb, var(--brand) 90%, white);
   color: #fff;
 }
 .quick-input {

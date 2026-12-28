@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, type MouseEvent } from 'react'
+import { ColumnContext, ObjectContext, objectItems, type ObjectProps } from './ObjectActions'
+import { useContext, useState, useRef, useEffect, type MouseEvent } from 'react'
 import {
   Cpu,
   MemoryStick,
@@ -95,28 +96,86 @@ function Resources() {
     </section>
   )
 }
-function Node({ p, o, selected, open }: { p: Profile; o: DbObject; selected: boolean; open: () => void }) {
+function Node({
+  p,
+  o,
+  selected,
+  open,
+}: {
+  p: Profile
+  o: DbObject
+  selected: boolean
+  open: (query?: boolean) => void
+}) {
+  const menu = useContext(ObjectContext)
+  const pending = useRef<number | undefined>(undefined)
+  useEffect(() => () => clearTimeout(pending.current), [])
+  function pick(clicks: number) {
+    clearTimeout(pending.current)
+    if (!isSql(p) || !clicks) return open()
+    if (clicks === 1) pending.current = window.setTimeout(() => open(), 240)
+  }
   const [expanded, expand] = useState(false)
+  const read = useContext(ColumnContext)
+  const [err, report] = useState('')
+  function fetchColumns() {
+    report('')
+    if (p.kind === 'mysql') void read?.(p, o.name).catch((e) => report(message(e)))
+  }
+  useEffect(() => {
+    if (expanded && !o.columns) fetchColumns()
+  }, [expanded, o])
   const Icon = o.type === 'table' ? Table2 : o.type === 'view' ? View : p.kind === 'redis' ? KeyRound : Layers
   return (
     <>
-      <div className={'tree-row object ' + (selected ? 'selected' : '')}>
-        {o.columns?.length ? (
+      <div
+        onContextMenu={(e) => {
+          clearTimeout(pending.current)
+          menu(e, p, o)
+        }}
+        className={'tree-row object ' + (selected ? 'selected' : '')}
+      >
+        {o.columns?.length || p.kind === 'mysql' ? (
           <button title="查看字段" onClick={() => expand(!expanded)}>
             {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           </button>
         ) : (
           <span style={{ width: 16 }} />
         )}
-        <button className="link" onClick={open} title={o.name}>
+        <button
+          className="link"
+          onClick={(e) => pick(e.detail)}
+          onDoubleClick={() => {
+            if (isSql(p)) {
+              clearTimeout(pending.current)
+              open(true)
+            }
+          }}
+          title={o.name}
+        >
           <Icon size={14} />
           <span>{o.name}</span>
         </button>
         {!isSql(p) && <small>{o.type}</small>}
       </div>
+      {expanded && !o.columns && (
+        <button
+          className={'no-objects' + (err ? ' error' : '')}
+          title={err}
+          disabled={!err}
+          onClick={fetchColumns}
+        >
+          {err ? '加载字段失败，点击重试' : '读取字段中…'}
+        </button>
+      )}
       {expanded &&
         o.columns?.map((c) => (
-          <div className="tree-row column" key={c.name} title={c.name + ' ' + c.type}>
+          <div
+            onContextMenu={(e) => menu(e, p, o, c)}
+            className="tree-row column"
+            key={c.name}
+            title={c.name + ' ' + c.type}
+          >
             {c.primary ? (
               <KeyRound size={12} color="var(--number)" />
             ) : /int|real|decimal/i.test(c.type) ? (
@@ -131,25 +190,29 @@ function Node({ p, o, selected, open }: { p: Profile; o: DbObject; selected: boo
     </>
   )
 }
-interface Props {
+interface Props extends ObjectProps {
+  resize: React.ReactNode
   profiles: Profile[]
   online: string[]
   objects: Objects
   current?: Tab
   busy: string[]
   paths: string[]
-  loadSchema: (id: string, database: string) => Promise<void>
   openSchema: (profile: Profile, newQuery?: boolean) => void
   reload: () => Promise<Profile[]>
   notify: Notify
   remove: (profile: Profile) => void
   add: (path?: string) => void
   edit: (profile: Profile) => void
-  connect: (profile: Profile, object?: DbObject) => void
+
   disconnect: (id: string) => void
   refresh: (id: string) => void
 }
 export function Sidebar({
+  resize,
+  action,
+  defaults,
+  readColumns,
   profiles,
   online,
   objects,
@@ -201,6 +264,13 @@ export function Sidebar({
       ],
     )
   }
+  const services = { notify, openSchema, connect, refresh, loadSchema, action, defaults, readColumns }
+  const objectMenu: React.ContextType<typeof ObjectContext> = (e, p, o, field) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const title = [p.kind === 'mysql' ? p.database : p.name, o?.name, field?.name].filter(Boolean).join(' / ')
+    setMenu({ x: e.clientX, y: e.clientY, title, items: objectItems(services, p, o, field) })
+  }
   function context(e: MouseEvent, path?: string, p?: Profile) {
     e.preventDefault()
     e.stopPropagation()
@@ -213,6 +283,9 @@ export function Sidebar({
     const items: MenuState['items'] = p
       ? [
           { label: on ? '打开连接' : '连接', icon: PlugZap, run: () => connect(p) },
+          ...(on && isSql(p)
+            ? objectItems(services, p).slice(0, p.kind === 'mysql' && !p.database ? 1 : 2)
+            : []),
           { label: '移动到分组', icon: FolderInput, run: () => show({ op: 'move', profile: p }) },
           ...(on && p.kind !== 'ssh'
             ? [{ label: '刷新对象', icon: RefreshCw, run: () => refresh(p.id) }]
@@ -248,6 +321,7 @@ export function Sidebar({
   }
   return (
     <aside>
+      {resize}
       <div className="side-title">
         连接管理
         <div className="grow" />
@@ -272,184 +346,194 @@ export function Sidebar({
           }}
         />
       </label>
-      <div className="tree" ref={tree} onContextMenu={(e) => context(e)}>
-        {orderGroups(paths).map((name) => {
-          const list = groups.get(name) || []
-          const parts = name.split('/')
-          if (parts.slice(1).some((_, i) => folded.includes('group_' + parts.slice(0, i + 1).join('/'))))
-            return null
-          const matching = (p: Profile, o: DbObject) =>
-            matches(o.name) ||
-            (p.kind === 'mysql' && objects[schemaKey(p.id, o.name)]?.some((t) => matches(t.name)))
-          const children = list.filter(
-            (p) =>
-              matches(p.name + ' ' + engines[p.kind].label + ' ' + name) ||
-              (objects[p.id] || []).some((o) => matching(p, o)),
-          )
-          if (
-            term &&
-            !children.length &&
-            !matches(name) &&
-            !profiles.some(
-              (p) =>
-                p.group?.startsWith(name + '/') &&
-                (matches(p.group + ' ' + p.name + ' ' + engines[p.kind].label) ||
-                  (objects[p.id] || []).some((o) => matching(p, o))),
-            )
-          )
-            return null
-          const key = 'group_' + name
-          return (
-            <section key={name} style={{ marginLeft: Math.min((parts.length - 1) * 13, 78) }}>
-              <div className="group-entry" onContextMenu={(e) => context(e, name)}>
-                <button
-                  className={'group' + (drag === name ? ' over' : '')}
-                  title={name}
-                  aria-expanded={!folded.includes(key)}
-                  onClick={() => flipVisible(key)}
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes('application/x-querypier-profile')) {
-                      e.preventDefault()
-                      highlight(name)
-                    }
-                  }}
-                  onDragLeave={() => highlight('')}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    highlight('')
-                    const id = e.dataTransfer.getData('application/x-querypier-profile')
-                    if (profiles.some((p) => p.id === id && p.group !== name))
-                      void change({ op: 'move', id, to: name }).catch((error) => notify(message(error), true))
-                  }}
-                >
-                  {folded.includes(key) ? <ChevronRight /> : <ChevronDown />}
-                  {folded.includes(key) ? <Folder /> : <FolderOpen />}
-                  <span>{term ? parts.join(' / ') : parts.at(-1)}</span>
-                  <small>
-                    {profiles.filter((p) => p.group === name || p.group?.startsWith(name + '/')).length}
-                  </small>
-                </button>
-                <button title="分组管理" className="group-menu" onClick={(e) => context(e, name)}>
-                  <MoreHorizontal size={15} />
-                </button>
-              </div>
-              {!folded.includes(key) &&
-                children.map((p) => {
-                  const id = p.id,
-                    on = online.includes(id),
-                    show = on && !folded.includes(id),
-                    here = current?.profile.id === id
-                  const content =
-                    objects[id]?.filter(
-                      (o) => matching(p, o) || matches(p.name + ' ' + engines[p.kind].label + ' ' + name),
-                    ) || []
-                  return (
-                    <div className="connection" key={id}>
-                      <div
-                        className={'tree-row profile ' + (here ? 'here' : '')}
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/x-querypier-profile', p.id)
-                          e.dataTransfer.effectAllowed = 'move'
-                        }}
-                        onDragEnd={() => highlight('')}
-                        onContextMenu={(e) => context(e, name, p)}
-                      >
-                        <button
-                          className="toggle"
-                          title={on ? '展开或折叠' : '连接'}
-                          onClick={() => (on ? flipVisible(id) : connect(p))}
-                        >
-                          {show && p.kind !== 'ssh' ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        </button>
-                        <button
-                          className="link"
-                          onClick={() => {
-                            if (folded.includes(id)) flipVisible(id)
-                            connect(p)
-                          }}
-                          title={engines[p.kind].label + ' · ' + p.name}
-                        >
-                          <div className="engine">
-                            <Engine kind={p.kind} />
-                            {on && <i />}
-                          </div>
-                          <span>{p.name}</span>
-                        </button>
-                        {busy.includes(id) ? (
-                          <LoaderCircle className="spin" />
-                        ) : (
-                          <>
-                            <small>{engines[p.kind].label}</small>
-                            <div className="tree-actions">
-                              {on && p.kind !== 'ssh' && (
-                                <button title="刷新对象" onClick={() => refresh(id)}>
-                                  <RefreshCw size={13} />
-                                </button>
-                              )}
-                              {on ? (
-                                <button title="断开" onClick={() => disconnect(id)}>
-                                  <Power size={14} />
-                                </button>
+      <ObjectContext.Provider value={objectMenu}>
+        <ColumnContext.Provider value={readColumns}>
+          <div className="tree" ref={tree} onContextMenu={(e) => context(e)}>
+            {orderGroups(paths).map((name) => {
+              const list = groups.get(name) || []
+              const parts = name.split('/')
+              if (parts.slice(1).some((_, i) => folded.includes('group_' + parts.slice(0, i + 1).join('/'))))
+                return null
+              const matching = (p: Profile, o: DbObject) =>
+                matches(o.name) ||
+                (p.kind === 'mysql' && objects[schemaKey(p.id, o.name)]?.some((t) => matches(t.name)))
+              const children = list.filter(
+                (p) =>
+                  matches(p.name + ' ' + engines[p.kind].label + ' ' + name) ||
+                  (objects[p.id] || []).some((o) => matching(p, o)),
+              )
+              if (
+                term &&
+                !children.length &&
+                !matches(name) &&
+                !profiles.some(
+                  (p) =>
+                    p.group?.startsWith(name + '/') &&
+                    (matches(p.group + ' ' + p.name + ' ' + engines[p.kind].label) ||
+                      (objects[p.id] || []).some((o) => matching(p, o))),
+                )
+              )
+                return null
+              const key = 'group_' + name
+              return (
+                <section key={name} style={{ marginLeft: Math.min((parts.length - 1) * 13, 78) }}>
+                  <div className="group-entry" onContextMenu={(e) => context(e, name)}>
+                    <button
+                      className={'group' + (drag === name ? ' over' : '')}
+                      title={name}
+                      aria-expanded={!folded.includes(key)}
+                      onClick={() => flipVisible(key)}
+                      onDragOver={(e) => {
+                        if (e.dataTransfer.types.includes('application/x-querypier-profile')) {
+                          e.preventDefault()
+                          highlight(name)
+                        }
+                      }}
+                      onDragLeave={() => highlight('')}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        highlight('')
+                        const id = e.dataTransfer.getData('application/x-querypier-profile')
+                        if (profiles.some((p) => p.id === id && p.group !== name))
+                          void change({ op: 'move', id, to: name }).catch((error) =>
+                            notify(message(error), true),
+                          )
+                      }}
+                    >
+                      {folded.includes(key) ? <ChevronRight /> : <ChevronDown />}
+                      {folded.includes(key) ? <Folder /> : <FolderOpen />}
+                      <span>{term ? parts.join(' / ') : parts.at(-1)}</span>
+                      <small>
+                        {profiles.filter((p) => p.group === name || p.group?.startsWith(name + '/')).length}
+                      </small>
+                    </button>
+                    <button title="分组管理" className="group-menu" onClick={(e) => context(e, name)}>
+                      <MoreHorizontal size={15} />
+                    </button>
+                  </div>
+                  {!folded.includes(key) &&
+                    children.map((p) => {
+                      const id = p.id,
+                        on = online.includes(id),
+                        show = on && !folded.includes(id),
+                        here = current?.profile.id === id
+                      const content =
+                        objects[id]?.filter(
+                          (o) => matching(p, o) || matches(p.name + ' ' + engines[p.kind].label + ' ' + name),
+                        ) || []
+                      return (
+                        <div className="connection" key={id}>
+                          <div
+                            className={'tree-row profile ' + (here ? 'here' : '')}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('application/x-querypier-profile', p.id)
+                              e.dataTransfer.effectAllowed = 'move'
+                            }}
+                            onDragEnd={() => highlight('')}
+                            onContextMenu={(e) => context(e, name, p)}
+                          >
+                            <button
+                              className="toggle"
+                              title={on ? '展开或折叠' : '连接'}
+                              onClick={() => (on ? flipVisible(id) : connect(p))}
+                            >
+                              {show && p.kind !== 'ssh' ? (
+                                <ChevronDown size={13} />
                               ) : (
-                                !sampleIds.includes(id) && (
-                                  <button title="管理连接" onClick={() => edit(p)}>
-                                    <Settings2 size={14} />
-                                  </button>
-                                )
+                                <ChevronRight size={13} />
                               )}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                      {show && p.kind !== 'ssh' && (
-                        <div className="branch">
-                          {content.map((o) =>
-                            o.type === 'database' ? (
-                              <SchemaNode
-                                key={o.name}
-                                profile={p}
-                                db={o}
-                                contents={objects[schemaKey(id, o.name)]}
-                                current={here ? current : undefined}
-                                load={loadSchema}
-                                open={openSchema}
-                                connect={connect}
-                                filter={
-                                  matches(o.name) ||
-                                  matches(p.name + ' ' + engines[p.kind].label + ' ' + name)
-                                    ? ''
-                                    : term
-                                }
-                              />
+                            </button>
+                            <button
+                              className="link"
+                              onClick={() => {
+                                if (folded.includes(id)) flipVisible(id)
+                                connect(p)
+                              }}
+                              title={engines[p.kind].label + ' · ' + p.name}
+                            >
+                              <div className="engine">
+                                <Engine kind={p.kind} />
+                                {on && <i />}
+                              </div>
+                              <span>{p.name}</span>
+                            </button>
+                            {busy.includes(id) ? (
+                              <LoaderCircle className="spin" />
                             ) : (
-                              <Node
-                                p={p}
-                                o={o}
-                                key={o.name}
-                                selected={here && o.name === current?.object}
-                                open={() => connect(p, o)}
-                              />
-                            ),
-                          )}
-                          {!content.length && (
-                            <div className="no-objects">
-                              {!objects[id]
-                                ? '读取中…'
-                                : p.kind === 'mysql' && !term
-                                  ? '此账号没有可见数据库'
-                                  : '未找到对象'}
+                              <>
+                                <small>{engines[p.kind].label}</small>
+                                <div className="tree-actions">
+                                  {on && p.kind !== 'ssh' && (
+                                    <button title="刷新对象" onClick={() => refresh(id)}>
+                                      <RefreshCw size={13} />
+                                    </button>
+                                  )}
+                                  {on ? (
+                                    <button title="断开" onClick={() => disconnect(id)}>
+                                      <Power size={14} />
+                                    </button>
+                                  ) : (
+                                    !sampleIds.includes(id) && (
+                                      <button title="管理连接" onClick={() => edit(p)}>
+                                        <Settings2 size={14} />
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                          {show && p.kind !== 'ssh' && (
+                            <div className="branch">
+                              {content.map((o) =>
+                                o.type === 'database' ? (
+                                  <SchemaNode
+                                    key={o.name}
+                                    profile={p}
+                                    db={o}
+                                    contents={objects[schemaKey(id, o.name)]}
+                                    current={here ? current : undefined}
+                                    load={loadSchema}
+                                    open={openSchema}
+                                    connect={connect}
+                                    filter={
+                                      matches(o.name) ||
+                                      matches(p.name + ' ' + engines[p.kind].label + ' ' + name)
+                                        ? ''
+                                        : term
+                                    }
+                                  />
+                                ) : (
+                                  <Node
+                                    p={p}
+                                    o={o}
+                                    key={o.name}
+                                    selected={here && o.name === current?.object}
+                                    open={(query) => connect(p, o, query)}
+                                  />
+                                ),
+                              )}
+                              {!content.length && (
+                                <div className="no-objects">
+                                  {!objects[id]
+                                    ? '读取中…'
+                                    : p.kind === 'mysql' && !term
+                                      ? '此账号没有可见数据库'
+                                      : '未找到对象'}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
-                      )}
-                    </div>
-                  )
-                })}
-            </section>
-          )
-        })}
-      </div>
+                      )
+                    })}
+                </section>
+              )
+            })}
+          </div>
+        </ColumnContext.Provider>
+      </ObjectContext.Provider>
       <Resources />
       {menu && <ContextMenu menu={menu} close={() => setMenu(undefined)} />}
       {dialog && (
@@ -484,6 +568,7 @@ function SchemaNode({
   open: Props['openSchema']
   connect: Props['connect']
 }) {
+  const menu = useContext(ObjectContext)
   const [shown, toggle] = useState(!!db.active || current?.profile.database === db.name)
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
@@ -493,11 +578,11 @@ function SchemaNode({
   const [hiddenFilter, hideFilter] = useState(false)
   useEffect(() => hideFilter(false), [filter])
   const expanded = filter ? !hiddenFilter : shown
-  async function fetchList() {
+  async function fetchList(force = false) {
     report('')
     wait(true)
     try {
-      await load(profile.id, db.name)
+      await load(profile.id, db.name, force)
     } catch (e) {
       report(message(e))
     } finally {
@@ -510,7 +595,7 @@ function SchemaNode({
       return
     }
     if (!shown) {
-      if (!contents && !busy) void fetchList()
+      if (!busy) void fetchList()
       open(p)
     }
     toggle(!shown)
@@ -520,7 +605,7 @@ function SchemaNode({
   }, [selected, db.active])
   return (
     <div className="mysql-database">
-      <div className={'tree-row schema-line' + (selected ? ' in-use' : '')}>
+      <div onContextMenu={(e) => menu(e, p)} className={'tree-row schema-line' + (selected ? ' in-use' : '')}>
         <button className="link" aria-expanded={expanded} onClick={flip} title={db.name}>
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           <Engine kind="mysql" size={14} />
@@ -535,7 +620,6 @@ function SchemaNode({
               <button
                 title="在此库新建查询"
                 onClick={() => {
-                  if (!contents) void fetchList()
                   open(p, true)
                 }}
               >
@@ -545,7 +629,7 @@ function SchemaNode({
                 title="刷新库"
                 onClick={() => {
                   toggle(true)
-                  void fetchList()
+                  void fetchList(true)
                 }}
               >
                 <RefreshCw size={12} />
@@ -557,11 +641,11 @@ function SchemaNode({
       {expanded && (
         <div className="schema-branch">
           {err ? (
-            <button className="no-objects error" title={err} onClick={fetchList}>
+            <button className="no-objects error" title={err} onClick={() => void fetchList()}>
               加载失败，点击重试
             </button>
           ) : !contents ? (
-            <button className="no-objects" onClick={fetchList} disabled={busy}>
+            <button className="no-objects" onClick={() => void fetchList()} disabled={busy}>
               {busy ? '正在读取…' : '读取表和视图'}
             </button>
           ) : !children?.length ? (
@@ -573,7 +657,7 @@ function SchemaNode({
                 p={p}
                 o={o}
                 selected={selected && current?.object === o.name}
-                open={() => connect(p, o)}
+                open={(query) => connect(p, o, query)}
               />
             ))
           )}

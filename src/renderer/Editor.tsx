@@ -111,7 +111,7 @@ export function Editor({
     }
   }, [tab.id])
   useEffect(() => {
-    if (!isSql(tab.profile)) return
+    if (!active || !isSql(tab.profile)) return
     const schema = Object.fromEntries(objects.map((o) => [o.name, o.columns?.map((c) => c.name) || []]))
     editor.current?.dispatch({
       effects: language.current.reconfigure(
@@ -122,7 +122,7 @@ export function Editor({
         }),
       ),
     })
-  }, [objects, tab.id, tab.profile.kind])
+  }, [active, objects, tab.id, tab.profile.kind])
   useEffect(() => {
     if (active) editor.current?.requestMeasure()
   }, [active])

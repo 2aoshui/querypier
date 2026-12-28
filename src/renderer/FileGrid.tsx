@@ -47,6 +47,7 @@ function fileIcon(file: RemoteFile) {
   return <File size={14} />
 }
 interface Props {
+  preview?: (name: string) => void
   local?: boolean
   compact?: boolean
   files: RemoteFile[]
@@ -59,6 +60,7 @@ interface Props {
   context?: (e: MouseEvent, file?: RemoteFile) => void
 }
 export function FileGrid({
+  preview,
   files,
   local,
   compact,
@@ -155,6 +157,9 @@ export function FileGrid({
             )}
             <button
               className="fc-name"
+              onDoubleClick={() => {
+                if (f.type === 'file') preview?.(f.name)
+              }}
               title={f.name}
               disabled={busy}
               onClick={() => (f.type === 'directory' ? visit(f) : f.type === 'file' && check(f.name))}
@@ -216,6 +221,11 @@ export function FolderTree({
   visit,
   context,
 }: TreeProps) {
+  const scroll = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const line = scroll.current?.querySelector('.current-dir button:last-child')
+    line?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [current, branches, expanded])
   function render(path: string, depth: number, file?: RemoteFile): React.ReactNode {
     const open = expanded.has(path)
     const children = branches.get(path)
@@ -263,7 +273,9 @@ export function FolderTree({
   return (
     <div className="dir-tree">
       <div className="dir-heading">目录树</div>
-      <div className="dir-scroll">{render('/', 0)}</div>
+      <div className="dir-scroll" ref={scroll}>
+        {render('/', 0)}
+      </div>
     </div>
   )
 }

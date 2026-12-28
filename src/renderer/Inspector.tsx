@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   PanelRightClose,
   PanelRightOpen,
@@ -18,8 +18,12 @@ import {
   ChevronRight,
   Timer,
   Layers,
+  Plus,
+  Pencil,
+  LockKeyhole,
 } from 'lucide-react'
-import type { Usage, DbObject, TableDetails } from '../shared/types'
+import { DesignEditor, indexChange } from './Design'
+import type { Usage, DbObject, TableDetails, DesignChange } from '../shared/types'
 import { dbTarget, isSql, message, type Notify, type Tab } from './model'
 import './inspector.css'
 
@@ -28,6 +32,9 @@ interface Props {
   active: boolean
   objects?: DbObject[]
   notify: Notify
+  refreshObjects: (id: string, database?: string) => Promise<void>
+  readColumns: import('./SchemaCache').ReadColumns
+  resize: React.ReactNode
 }
 export function Inspector(props: Props) {
   const kind = props.tab.profile.kind
@@ -50,6 +57,7 @@ export function Inspector(props: Props) {
     )
   return (
     <section className={'inspector ' + (ssh ? 'server-inspect' : 'table-inspect')} aria-label={title}>
+      {props.resize}
       <div className="inspect-title">
         {ssh ? <Activity /> : <Database />}
         <b>{title}</b>
@@ -248,11 +256,28 @@ function ServerStatus({ tab, active, cycle }: Props & { cycle: number }) {
   )
 }
 
-function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: number }) {
+function TableInfo({
+  tab,
+  active,
+  cycle,
+  objects,
+  notify,
+  refreshObjects,
+  readColumns,
+}: Props & { cycle: number }) {
   const list = objects ?? []
   const [selected, choose] = useState(tab.object || '')
-  const table = list.find((o) => o.name === selected) ?? list.find((o) => o.type === 'table') ?? list[0]
+  const mysql = tab.profile.kind === 'mysql'
+  const table =
+    list.find((o) => o.name === selected) ??
+    (mysql ? undefined : (list.find((o) => o.type === 'table') ?? list[0]))
   const name = table?.name
+  useEffect(() => {
+    choose(tab.object || '')
+    search('')
+  }, [tab.profile.id, tab.profile.database, tab.object])
+  const [change, edit] = useState<DesignChange>()
+  const [revision, reload] = useState(0)
   const [view, select] = useState('字段')
   const [info, set] = useState<TableDetails>()
   const [err, report] = useState('')
@@ -262,12 +287,44 @@ function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: num
     () => table?.columns?.filter((c) => c.name.toLowerCase().includes(term.toLowerCase())) || [],
     [table, term],
   )
+  const lastRefresh = useRef(cycle)
+  useEffect(() => {
+    if (!active || !name || !mysql) return
+    const force = lastRefresh.current !== cycle
+    lastRefresh.current = cycle
+    if (table?.columns && !force) return
+    let live = true
+    // A table page already carries the field list. Allow that request to finish first.
+    const timer = window.setTimeout(
+      () => {
+        void readColumns(tab.profile, name, force).catch((e) => {
+          if (live) report(message(e))
+        })
+      },
+      !force && name === tab.object && tab.objectType ? 650 : 0,
+    )
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [
+    active,
+    name,
+    tab.profile.id,
+    tab.profile.database,
+    cycle,
+    !!table?.columns,
+    readColumns,
+    tab.object,
+    tab.objectType,
+  ])
   useEffect(() => {
     if (!active || !name) return
     let live = true
     set(undefined)
     report('')
     mark(false)
+    if (view === '字段') return
     window.pier
       .details(dbTarget(tab.profile), name)
       .then((data) => {
@@ -279,7 +336,7 @@ function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: num
     return () => {
       live = false
     }
-  }, [active, tab.profile.id, tab.profile.database, name, cycle, objects])
+  }, [active, tab.profile.id, tab.profile.database, name, cycle, table, revision, view])
   async function copy() {
     if (!info) return
     try {
@@ -290,7 +347,24 @@ function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: num
       notify(message(e), true)
     }
   }
-  if (!table) return <p className="inspect-error">从左侧展开数据库，点击表名查看字段、索引和 DDL。</p>
+  if (!table)
+    return (
+      <>
+        {!!list.length && (
+          <div className="inspect-choice">
+            <select aria-label="查看表详情" value="" onChange={(e) => choose(e.target.value)}>
+              <option value="" disabled>
+                选择数据表
+              </option>
+              {list.map((o) => (
+                <option key={o.name}>{o.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        <p className="inspect-error">从左侧展开数据库，点击表名查看字段、索引和 DDL。</p>
+      </>
+    )
   return (
     <>
       <div className="inspect-choice">
@@ -307,7 +381,7 @@ function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: num
           ))}
         </select>
         <div>
-          {info?.database || tab.profile.database}
+          {info?.database || (mysql ? tab.profile.database : 'main')}
           <ChevronRight size={12} />
           {info?.engine || table.type}
           <span className="grow" />
@@ -335,7 +409,7 @@ function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: num
                 <code title={c.type}>{c.type || '—'}</code>
               </div>
             ))}
-            {!fields.length && <p>无匹配字段</p>}
+            {!fields.length && <p>{err || (!table.columns ? '正在读取字段…' : '无匹配字段')}</p>}
           </div>
         </>
       ) : err ? (
@@ -352,18 +426,61 @@ function TableInfo({ tab, active, cycle, objects, notify }: Props & { cycle: num
         </>
       ) : (
         <div className="inspect-scroll">
+          {table.type === 'table' && !info.error && (
+            <div className="index-head">
+              <span>{info.indexes.length} 个索引</span>
+              <button className="accent-tool" onClick={() => edit(indexChange())}>
+                <Plus size={14} />
+                新增索引
+              </button>
+            </div>
+          )}
           {info.error && <p>{info.error}</p>}
           {info.indexes.map((i) => (
-            <div className="inspect-index" key={i.name}>
+            <div
+              className="inspect-index"
+              key={i.name}
+              onDoubleClick={() => {
+                if (!i.locked && !info.error) edit(indexChange(i))
+              }}
+            >
               <b>
                 <Layers size={14} />
-                {i.name}
+                <span>{i.name}</span>
+                {i.locked || info.error ? (
+                  <small title="主键或特殊索引需使用 SQL 修改">
+                    <LockKeyhole size={12} />
+                    只读
+                  </small>
+                ) : (
+                  <button aria-label={'编辑索引 ' + i.name} onClick={() => edit(indexChange(i))}>
+                    <Pencil size={13} />
+                    编辑
+                  </button>
+                )}
               </b>
-              {i.unique && <small>唯一索引</small>}
+              <small>{i.name === 'PRIMARY' ? '主键' : i.unique ? '唯一索引' : '普通索引'}</small>
               <code>{i.columns.join(', ')}</code>
             </div>
           ))}
-          {!info.indexes.length && !info.error && <p>没有独立索引</p>}
+          {!info.indexes.length && !info.error && (
+            <p>{table.type === 'view' ? '视图只支持查看' : '没有独立索引'}</p>
+          )}
+          {change && (
+            <DesignEditor
+              initial={change}
+              profile={tab.profile}
+              table={table.name}
+              fields={table.columns?.map((c) => c.name) ?? []}
+              close={() => edit(undefined)}
+              saved={() => {
+                edit(undefined)
+                notify(name + ' · 索引已更新')
+                reload((n) => n + 1)
+                void refreshObjects(tab.profile.id, tab.profile.database)
+              }}
+            />
+          )}
         </div>
       )}
     </>

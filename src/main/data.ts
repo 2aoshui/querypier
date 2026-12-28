@@ -3,7 +3,17 @@ import { openSql, syncSql, type SqlSession } from './sql'
 import { openNoSql, type NoSqlSession } from './nosql'
 import { demoPath, seed } from './demo'
 import { sampleIds, type SyncMode } from '../shared/api'
-import type { DesignChange, Profile, DbTarget, Grid, Browse, WriteRow, RedisChange } from '../shared/types'
+import type {
+  TableChange,
+  TableFormat,
+  DesignChange,
+  Profile,
+  DbTarget,
+  Grid,
+  Browse,
+  WriteRow,
+  RedisChange,
+} from '../shared/types'
 
 const dir = workerData.dir as string
 seed(dir)
@@ -48,6 +58,9 @@ const handlers = {
     siblingSessions.delete(id)
     await s?.close()
   },
+  changeTable: (id: string, change: TableChange, expected?: string) => sql(id).changeTable(change, expected),
+  exportTable: (id: string, table: string, format: TableFormat, path: string) =>
+    sql(id).exportTable(table, format, path),
   design: (id: string, table: string, change: DesignChange, expected?: string) =>
     sql(id).design(table, change, expected),
   details: (id: string, table: string) => sql(id).details(table),
@@ -55,6 +68,12 @@ const handlers = {
   writeRow: (id: string, change: WriteRow) => sql(id).writeRow(change),
   redisEntry: (id: string, key: string) => redis(id).entry(key),
   redisChange: (id: string, change: RedisChange) => redis(id).change(change),
+  columns: async (id: string, table: string, schema?: string) => {
+    if (!schema || !table) throw Error('缺少库名或表名')
+    const item = (await sql(id).objects(schema, table)).find((o) => o.name === table)
+    if (!item) throw Error('找不到该表，请刷新库')
+    return item
+  },
   objects: (id: string, schema?: string) => {
     const instance = session(id)
     return 'tree' in instance ? instance.tree(schema) : instance.objects()
@@ -108,7 +127,7 @@ parentPort!.on(
         for (const [i, target] of targets.entries()) {
           if (typeof target === 'string') continue
           args[i] = target.id
-          if (method === 'objects') args.push(target.database)
+          if (method === 'objects' || method === 'columns') args.push(target.database)
           else if (target.database) await sql(target.id).select(target.database)
           else if (method === 'query') args.push(true)
           else throw Error('请先选择 MySQL 数据库')

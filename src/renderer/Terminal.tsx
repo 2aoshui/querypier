@@ -4,12 +4,14 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Eraser, LockKeyhole, Minus, Plus, GripHorizontal } from 'lucide-react'
 import type { Profile } from '../shared/types'
 import { QuickBar, type DraftHandle } from './QuickBar'
+import { followShell } from './shell-path'
 import { RemoteFiles } from './RemoteFiles'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
 interface Props {
   profile: Profile
+  appearance: string
   sessions: Profile[]
   active: boolean
   notify: (message: string, error?: boolean) => void
@@ -19,7 +21,7 @@ function reason(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-export function Terminal({ profile, sessions, active, notify }: Props) {
+export function Terminal({ appearance, profile, sessions, active, notify }: Props) {
   const { id } = profile
   const element = useRef<HTMLDivElement>(null)
   const terminal = useRef<XTerm | null>(null)
@@ -28,6 +30,7 @@ export function Terminal({ profile, sessions, active, notify }: Props) {
   const [fontSize, setFontSize] = useState(14)
   const [failure, setFailure] = useState('')
   const [retry, setRetry] = useState(0)
+  const [cwd, setCwd] = useState('')
   const [filesVisible, setFilesVisible] = useState(true)
   const [ready, enable] = useState(false)
   const [height, resize] = useState(37)
@@ -61,6 +64,7 @@ export function Terminal({ profile, sessions, active, notify }: Props) {
     fitter.current = fit
     term.open(host)
     terminal.current = term
+    const stopFollowing = followShell(term, setCwd)
     let disposed = false
     let started = false
 
@@ -108,9 +112,28 @@ export function Terminal({ profile, sessions, active, notify }: Props) {
       unsubscribe()
       terminal.current = null
       fitter.current = null
+      stopFollowing()
       term.dispose()
     }
   }, [id, retry])
+  useEffect(() => {
+    if (!terminal.current || !element.current) return
+    const colors = getComputedStyle(element.current)
+    const color = (name: string) => colors.getPropertyValue('--' + name).trim()
+    terminal.current.options.minimumContrastRatio = 4.5
+    terminal.current.options.theme = {
+      background: color('tab'),
+      foreground: color('text'),
+      cursor: color('accent'),
+      cursorAccent: color('tab'),
+      selectionBackground: color('accent') + '55',
+      green: color('green'),
+      blue: color('blue'),
+      red: color('red'),
+      yellow: color('number'),
+      magenta: color('keyword'),
+    }
+  }, [appearance, retry, id])
 
   useEffect(() => {
     const term = terminal.current
@@ -186,6 +209,8 @@ export function Terminal({ profile, sessions, active, notify }: Props) {
         </div>
       )}
       <RemoteFiles
+        cwd={cwd}
+        active={active}
         key={id}
         id={id}
         notify={notify}

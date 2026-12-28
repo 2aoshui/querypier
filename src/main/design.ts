@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { DesignChange, DesignPlan } from '../shared/types'
-import { quote, tableRef, isGenerated, type Driver } from './sqlDriver'
+import type { TableChange, DesignChange, DesignPlan } from '../shared/types'
+import { checkWritable, quote, tableRef, isGenerated, type Driver } from './sqlDriver'
 import { details } from './table-details'
 
 function identifier(name: string) {
@@ -150,4 +150,64 @@ export async function designTable(
     for (const sql of statements) await db.execute(sql)
   }
   return { statements, fingerprint, warning }
+}
+
+export async function changeTable(db: Driver, change: TableChange, expected?: string): Promise<DesignPlan> {
+  const { name } = change
+  const mysql = db.kind === 'mysql'
+  const existing = (await db.catalog(undefined, name)).find((t) => t.name === name)
+  const ref = tableRef(db, name)
+  let statement: string, warning: string | undefined, rowCount: string | undefined, ddl: string | undefined
+  if (change.op === 'create') {
+    identifier(name)
+    if (existing) throw Error('此名称已被表或视图占用')
+    const cols = change.columns
+    if (!Array.isArray(cols) || !cols.length || cols.length > 512) throw Error('请设置 1 到 512 个字段')
+    if (new Set(cols.map((c) => c.name.toLowerCase())).size !== cols.length) throw Error('字段名重复')
+    const keys = cols.filter((c) => c.primary)
+    const fields = cols.map((c) => {
+      const type = dataType(c.type)
+      if (
+        c.auto &&
+        (!c.primary ||
+          keys.length !== 1 ||
+          !(mysql
+            ? /^(?:BIGINT|INTEGER|INT|SMALLINT|MEDIUMINT|TINYINT)(?: UNSIGNED)?$/.test(type)
+            : type === 'INTEGER'))
+      )
+        throw Error('自增字段必须是唯一的整型主键，SQLite 请使用 INTEGER')
+      return (
+        identifier(c.name) +
+        ' ' +
+        type +
+        (c.notNull || c.primary ? ' NOT NULL' : '') +
+        (c.auto ? (mysql ? ' AUTO_INCREMENT' : ' PRIMARY KEY AUTOINCREMENT') : '')
+      )
+    })
+    if (keys.length && (mysql || !keys[0].auto))
+      fields.push('PRIMARY KEY (' + keys.map((c) => identifier(c.name)).join(', ') + ')')
+    statement =
+      'CREATE TABLE ' + ref + ' (\n  ' + fields.join(',\n  ') + '\n)' + (mysql ? ' ENGINE=InnoDB' : '')
+  } else if (change.op === 'clear') {
+    checkWritable(existing)
+    ddl = (await details(db, name)).ddl
+    if (!mysql && /^CREATE VIRTUAL TABLE/i.test(ddl)) throw Error('不支持清空虚拟表')
+    rowCount = String((await db.query('SELECT COUNT(*) FROM ' + ref)).rows[0][0])
+    statement = 'DELETE FROM ' + ref
+    warning = '将永久删除表中所有记录，保留表、索引和自增设置。删除触发器与外键级联可能影响其他表，请先备份。'
+  } else throw Error('未知表操作')
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([await db.identity(), statement, ddl, rowCount]))
+    .digest('hex')
+  if (expected !== undefined) {
+    if (!expected || expected !== fingerprint) throw Error('表结构、行数或操作已变化，请重新预览')
+    if (change.op === 'clear') {
+      if (
+        (await db.clear(statement)) !== rowCount ||
+        (await db.query('SELECT 1 FROM ' + ref + ' LIMIT 1')).rows.length
+      )
+        throw Error('删除结果与预览不符，已中止操作')
+    } else await db.execute(statement)
+  }
+  return { statements: [statement], fingerprint, warning, rowCount }
 }

@@ -29,7 +29,7 @@ export interface DbObject {
   active?: boolean
   name: string
   type: string
-  columns?: { name: string; type: string; primary?: boolean }[]
+  columns?: { name: string; type: string; primary?: boolean; primaryOrder?: number }[]
 }
 export interface SyncPlan {
   summary: string
@@ -82,7 +82,11 @@ export type DesignChange =
   | { op: 'dropColumn'; original: string }
   | { op: 'dropIndex'; original: string }
   | { op: 'addIndex' | 'editIndex'; original?: string; name: string; columns: string[]; unique: boolean }
+export type NewColumn = { name: string; type: string; primary: boolean; notNull: boolean; auto: boolean }
+export type TableChange = { op: 'create'; name: string; columns: NewColumn[] } | { op: 'clear'; name: string }
+export type TableFormat = 'sql' | 'csv' | 'json'
 export interface DesignPlan {
+  rowCount?: string
   statements: string[]
   fingerprint: string
   warning?: string
@@ -126,6 +130,13 @@ export type RedisChange = {
   value?: string
   ttl?: number
   remove?: boolean
+}
+export interface RemoteText {
+  text: string
+  version: string
+  size: number
+  mtime: number
+  partial: boolean
 }
 export interface RemoteFile {
   name: string

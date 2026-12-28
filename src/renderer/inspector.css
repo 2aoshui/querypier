@@ -384,3 +384,30 @@ button.inspector-hidden {
     padding-inline: 12px;
   }
 }
+.index-head,
+.inspect-index b small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.index-head {
+  justify-content: space-between;
+  padding: 4px 0 9px;
+  border-bottom: 1px solid var(--border);
+}
+.inspect-index b span {
+  flex: 1;
+  min-width: 0;
+}
+.inspect-index b button {
+  padding: 4px 6px;
+  font-size: 12px;
+  background: var(--focus);
+  color: var(--accent);
+}
+.inspect-index b small {
+  flex: none;
+}
+.inspector dialog {
+  font-size: 13px;
+}

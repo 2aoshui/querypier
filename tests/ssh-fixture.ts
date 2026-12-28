@@ -49,7 +49,8 @@ function serveFile(sftp: SFTPWrapper, files: Map<string, Buffer>, reads: string[
     sftp.status(id, STATUS_CODE.OK)
   })
   sftp.on('RENAME', (id, path, dest) => {
-    if (!exists(path) || exists(dest)) return sftp.status(id, STATUS_CODE.FAILURE)
+    if (!exists(path) || (exists(dest) && !path.includes('/.querypier-')))
+      return sftp.status(id, STATUS_CODE.FAILURE)
     for (const dir of [...dirs])
       if (dir === path || dir.startsWith(path + '/')) {
         dirs.delete(dir)
@@ -112,7 +113,7 @@ export async function fixture(t: TestContext, publicKey?: string) {
   const reads: string[] = []
   const dirs = new Set(['/', '/demo', '/proc', '/proc/net'])
   const commands: string[] = []
-  const display = { welcome: '' }
+  const display = { welcome: '', reply: (_text: string) => '' }
   const dimensions: number[][] = []
   // Only endpoints explicitly registered by the test can be reached.
   const databases = new Map<number, number>()
@@ -172,6 +173,8 @@ export async function fixture(t: TestContext, publicKey?: string) {
           commands.push(data.toString())
           channel.write(data.subarray(0, 1))
           channel.write(data.subarray(1))
+          const reply = display.reply(data.toString())
+          if (reply) channel.write(reply)
         })
       })
       session.on('sftp', (start) => serveFile(start(), files, reads, dirs))
