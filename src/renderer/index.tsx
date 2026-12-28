@@ -53,6 +53,7 @@ import { TabActions, type TabAction } from './TabActions'
 import './menus.css'
 import { Settings as Gear } from 'lucide-react'
 import { Settings, usePreferences } from './Settings'
+import { UpdateDialog, useUpdater } from './Updater'
 import { ObjectDialog, type ObjectAction } from './ObjectActions'
 import type { TableRequest } from './model'
 import './settings.css'
@@ -110,6 +111,12 @@ function App() {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => toast(undefined), error ? 7500 : 3500)
   }, [])
+  const [showUpdate, setShowUpdate] = useState(false)
+  const updater = useUpdater(notify)
+  const updateAvailable =
+    updater.state.status === 'available' ||
+    updater.state.status === 'downloading' ||
+    updater.state.status === 'downloaded'
   async function reload() {
     const [list, paths] = await Promise.all([pier.profiles(), pier.groups()])
     setGroups(paths)
@@ -445,8 +452,8 @@ function App() {
                 {light ? <Moon /> : <Sun />}
               </button>
               <button
-                className="icon"
-                title="设置 (Ctrl+,)"
+                className={'icon' + (updateAvailable ? ' has-update-dot' : '')}
+                title={updateAvailable ? '设置 (Ctrl+,) · 发现新版本' : '设置 (Ctrl+,)'}
                 aria-label="设置"
                 onClick={() => configure(true)}
               >
@@ -682,7 +689,36 @@ function App() {
         )}
         <div className="grow" />
         <span>UTF-8</span>
-        <span>QueryPier {import.meta.env.APP_VERSION}</span>
+        <button
+          className={
+            'status-update' +
+            (updater.state.status === 'downloaded'
+              ? ' ok'
+              : updater.state.status === 'available' || updater.state.status === 'downloading'
+                ? ' accent'
+                : '')
+          }
+          title="检查软件更新"
+          onClick={() => setShowUpdate(true)}
+        >
+          {updater.state.status === 'available' && updater.state.latestVersion ? (
+            <>
+              <i />
+              新版本 v{updater.state.latestVersion}
+            </>
+          ) : updater.state.status === 'downloading' ? (
+            <>下载更新 {updater.state.percent}%</>
+          ) : updater.state.status === 'downloaded' && updater.state.latestVersion ? (
+            <>
+              <i />
+              重启更新 v{updater.state.latestVersion}
+            </>
+          ) : updater.state.status === 'checking' ? (
+            <>正在检查更新…</>
+          ) : (
+            <>QueryPier {import.meta.env.APP_VERSION}</>
+          )}
+        </button>
       </div>
       {dialog &&
         (['edit', 'login'].includes(dialog.type) ? (
@@ -739,7 +775,8 @@ function App() {
         removeTabs={removeTabs}
         disconnect={disconnect}
       />
-      {settings && <Settings prefs={prefs} close={() => configure(false)} />}
+      {settings && <Settings prefs={prefs} updater={updater} close={() => configure(false)} />}
+      {showUpdate && <UpdateDialog updater={updater} close={() => setShowUpdate(false)} />}
       {operation && (
         <ObjectDialog
           action={operation}

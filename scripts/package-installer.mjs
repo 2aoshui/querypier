@@ -19,6 +19,7 @@ const artifacts = await build({
   publish: 'never',
   config: {
     directories: {
+      buildResources: resolve('build'),
       output: outDir,
     },
   },

@@ -79,6 +79,41 @@ export interface Services {
   changeFile(id: string, path: string, change: FileChange): Promise<void>
   localFiles(id: string, folder?: string[]): Promise<DirectoryListing | undefined>
   transfer(id: string, job: TransferRequest): Promise<TransferReport | undefined>
+  updateState(): Promise<UpdateState>
+  checkUpdate(silent?: boolean): Promise<UpdateState>
+  downloadUpdate(): Promise<UpdateState>
+  cancelUpdate(): Promise<UpdateState>
+  installUpdate(): Promise<void>
+  openUpdatePage(): Promise<void>
+}
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'latest'
+  | 'downloading'
+  | 'downloaded'
+  | 'installing'
+  | 'error'
+export interface UpdateState {
+  status: UpdateStatus
+  currentVersion: string
+  latestVersion?: string
+  releaseName?: string
+  releaseNotes?: string
+  publishedAt?: string
+  releaseUrl?: string
+  assetName?: string
+  assetSize?: number
+  downloadedBytes: number
+  totalBytes: number
+  percent: number
+  bytesPerSecond: number
+  downloadedPath?: string
+  canAutoInstall: boolean
+  isInstalledBuild: boolean
+  checkedAt?: string
+  error?: string
 }
 export type ShellEvent = {
   id: string
@@ -90,6 +125,7 @@ export interface Bridge extends Services {
   write(id: string, text: string): void
   resize(id: string, cols: number, rows: number): void
   onShell(callback: (event: ShellEvent) => void): () => void
+  onUpdate(callback: (state: UpdateState) => void): () => void
   window(action: 'close' | 'minimize' | 'maximize' | 'reload' | 'inspect'): void
 }
 declare global {
@@ -138,5 +174,11 @@ export const calls = [
   'changeFile',
   'localFiles',
   'transfer',
+  'updateState',
+  'checkUpdate',
+  'downloadUpdate',
+  'cancelUpdate',
+  'installUpdate',
+  'openUpdatePage',
 ] as const satisfies readonly (keyof Services)[]
 export const sampleIds = ['pier-demo', 'pier-replica']

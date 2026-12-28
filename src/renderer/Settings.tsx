@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { Check, Palette, PanelsTopLeft, RotateCcw, TableProperties } from 'lucide-react'
+import { Check, Palette, PanelsTopLeft, RefreshCw, RotateCcw, TableProperties } from 'lucide-react'
 import { Modal } from './Dialogs'
 import { pageSizes, tableDefaults, type TableDefaults } from './model'
+import { UpdatePanel, type UpdaterController } from './Updater'
 
 const themes = [
   { id: 'dark', title: '经典深色', light: false },
@@ -150,7 +151,15 @@ export function usePreferences(side: boolean) {
   }
 }
 
-export function Settings({ prefs, close }: { prefs: ReturnType<typeof usePreferences>; close: () => void }) {
+export function Settings({
+  prefs,
+  updater,
+  close,
+}: {
+  prefs: ReturnType<typeof usePreferences>
+  updater: UpdaterController
+  close: () => void
+}) {
   const { theme, setTheme, defaults, setDefaults, wrap, changeLayout } = prefs
   return (
     <Modal title="设置" close={close}>
@@ -237,6 +246,11 @@ export function Settings({ prefs, close }: { prefs: ReturnType<typeof usePrefere
           </label>
         </div>
         <p>单击表名浏览数据，双击生成 SQL 并运行。无主键时只限制行数。</p>
+        <h3>
+          <RefreshCw />
+          软件更新
+        </h3>
+        <UpdatePanel updater={updater} compact />
       </div>
       <footer>
         <span>设置自动保存在本机</span>

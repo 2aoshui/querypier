@@ -1,5 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from 'electron'
-import { join, basename, extname } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell as electronShell } from 'electron'
+import { join, basename, dirname, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFile, writeFile, stat } from 'node:fs/promises'
 import { cpus, freemem, totalmem } from 'node:os'
@@ -11,7 +11,8 @@ import { TransferManager } from './ssh-transfers'
 import { openSsh, type SshSession } from './ssh'
 import { createWorker } from './worker'
 import { parseImport, serializeExport } from './files'
-import { calls, type Services, type ShellEvent } from '../shared/api'
+import { AppUpdater } from './updater'
+import { calls, type Services, type ShellEvent, type UpdateState } from '../shared/api'
 import type { Profile } from '../shared/types'
 
 app.setName('QueryPier')
@@ -54,6 +55,25 @@ function setup(win: BrowserWindow) {
   }
   const send = (e: ShellEvent) => {
     if (!win.isDestroyed() && win.webContents.getURL() === origin) win.webContents.send('ssh', e)
+  }
+  const sendUpdate = (state: UpdateState) => {
+    if (!win.isDestroyed() && win.webContents.getURL() === origin) win.webContents.send('update', state)
+  }
+  const updater = new AppUpdater({
+    currentVersion: process.env.PIER_APP_VERSION || app.getVersion(),
+    dataDir: dir,
+    execDir: dirname(process.execPath),
+    onState: sendUpdate,
+  })
+  let installOnQuit = false
+  const runPendingInstall = () => {
+    if (!installOnQuit) return
+    installOnQuit = false
+    try {
+      updater.launchInstaller()
+    } catch (e) {
+      dialog.showErrorBox('QueryPier 无法启动更新程序', String(e))
+    }
   }
   function confirmHost(p: Profile) {
     return async (fingerprint: string) => {
@@ -309,6 +329,30 @@ function setup(win: BrowserWindow) {
       transfers.run(shell(id), job, (current, total, name) =>
         send({ id, progress: { current, total, name } }),
       ),
+    async updateState() {
+      return updater.getState()
+    },
+    checkUpdate: (silent) => {
+      if (silent && (process.argv.includes('--smoke') || process.env.PIER_DISABLE_UPDATE_CHECK === '1')) {
+        return Promise.resolve(updater.getState())
+      }
+      return updater.check()
+    },
+    downloadUpdate: () => updater.download(),
+    async cancelUpdate() {
+      return updater.cancel()
+    },
+    async installUpdate() {
+      // Validate installer availability before closing the window.
+      updater.getInstallCommand()
+      updater.markInstalling()
+      installOnQuit = true
+      app.once('will-quit', runPendingInstall)
+      win.close()
+    },
+    async openUpdatePage() {
+      await electronShell.openExternal(updater.getReleasePageUrl())
+    },
   }
   const valid = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
     e.sender === win.webContents && e.senderFrame === e.sender.mainFrame && e.senderFrame.url === origin
@@ -342,8 +386,14 @@ function setup(win: BrowserWindow) {
       cancelId: 0,
     })
     if (choice === 1) event.preventDefault()
+    else if (installOnQuit) {
+      installOnQuit = false
+      app.removeListener('will-quit', runPendingInstall)
+      updater.restoreDownloaded()
+    }
   })
   win.on('closed', () => {
+    updater.cancel()
     for (const s of shells.values()) s.close()
     for (const link of tunnels.values()) link.close()
     void data.stop()

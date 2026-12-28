@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { calls, type Bridge, type Services, type ShellEvent } from './shared/api'
+import { calls, type Bridge, type Services, type ShellEvent, type UpdateState } from './shared/api'
 const services = Object.fromEntries(
   calls.map((name) => [name, (...args: unknown[]) => ipcRenderer.invoke(name, ...args)]),
 ) as unknown as Services
@@ -13,6 +13,13 @@ const bridge: Bridge = {
     ipcRenderer.on('ssh', handler)
     return () => {
       ipcRenderer.removeListener('ssh', handler)
+    }
+  },
+  onUpdate: (callback) => {
+    const handler = (_: unknown, state: UpdateState) => callback(state)
+    ipcRenderer.on('update', handler)
+    return () => {
+      ipcRenderer.removeListener('update', handler)
     }
   },
 }
