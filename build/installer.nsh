@@ -208,6 +208,71 @@
 !macroend
 
 ; ---------------------------------------------------------------------------
+; Cross-drive safe file removal during upgrades (e.g. D:\QueryPier vs C:\Temp)
+; ---------------------------------------------------------------------------
+!macro customRemoveFiles
+  ${if} ${isUpdated}
+    StrCpy $0 "$INSTDIR" 2
+    StrCpy $1 "$PLUGINSDIR" 2
+    ${if} $0 == $1
+      CreateDirectory "$PLUGINSDIR\old-install"
+
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+
+      ${if} $R0 != 0
+        DetailPrint "File is busy, aborting: $R0"
+
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+
+        Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+      ${endif}
+    ${else}
+      DetailPrint "Cross-drive update detected ($0 -> $1), removing previous files in place."
+    ${endif}
+  ${endif}
+
+  SetOutPath $TEMP
+  RMDir /r $INSTDIR
+!macroend
+
+; Recover cleanly when upgrading from an older uninstaller (<= 0.4.2) installed on another drive
+!macro qpHandleOldUninstall
+  ${if} ${Errors}
+    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  ${elseif} $R0 != 0
+    !insertmacro readReg $2 "$rootKey_uninstallResult" "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $2 == ""
+      StrCpy $2 "$INSTDIR"
+    ${endif}
+    StrCpy $0 "$2" 2
+    StrCpy $1 "$PLUGINSDIR" 2
+    ${if} $0 != $1
+    ${andIf} $2 != ""
+    ${andIf} ${FileExists} "$2\${APP_EXECUTABLE_FILENAME}"
+      DetailPrint "Previous uninstaller failed across drives ($0 -> $1); cleaning $2 directly."
+      RMDir /r "$2"
+    ${else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+      DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+      SetErrorLevel 2
+      Quit
+    ${endif}
+  ${endif}
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro qpHandleOldUninstall
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro qpHandleOldUninstall
+!macroend
+
+; ---------------------------------------------------------------------------
 ; Optional User Data Cleanup on Manual Uninstall
 ; ---------------------------------------------------------------------------
 !macro customUnInstall

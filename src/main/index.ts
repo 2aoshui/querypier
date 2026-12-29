@@ -66,14 +66,23 @@ function setup(win: BrowserWindow) {
     onState: sendUpdate,
   })
   let installOnQuit = false
-  const runPendingInstall = () => {
+  const runPendingInstall = (event: Electron.Event) => {
     if (!installOnQuit) return
     installOnQuit = false
-    try {
-      updater.launchInstaller()
-    } catch (e) {
-      dialog.showErrorBox('QueryPier 无法启动更新程序', String(e))
-    }
+    event.preventDefault()
+    for (const s of shells.values()) s.close()
+    for (const link of tunnels.values()) link.close()
+    void Promise.race([
+      data.stop().catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+    ]).finally(() => {
+      try {
+        updater.launchInstaller()
+      } catch (e) {
+        dialog.showErrorBox('QueryPier 无法启动更新程序', String(e))
+      }
+      app.exit(0)
+    })
   }
   function confirmHost(p: Profile) {
     return async (fingerprint: string) => {

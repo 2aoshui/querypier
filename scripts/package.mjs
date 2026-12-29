@@ -9,14 +9,11 @@ const files = await packager({
   arch: 'x64',
   icon: resolve('assets/app.ico'),
   overwrite: true,
-  prune: true,
+  prune: false,
   asar: false,
   electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
-  // Restrict the payload to built outputs and runtime dependencies.
-  ignore: [
-    /^\/(?!dist(?:\/|$)|assets\/app\.ico$|assets$|node_modules(?:\/|$)|package\.json$)/,
-    /^\/node_modules\/ssh2\/(?:test|examples|benchmark)(?:\/|$)/,
-  ],
+  // All runtime dependencies are bundled into dist/*.cjs; ship only built outputs, icon, and manifest.
+  ignore: [/^\/(?!dist(?:\/|$)|assets\/app\.ico$|assets$|package\.json$)/],
   win32metadata: { ProductName: 'QueryPier', FileDescription: 'QueryPier · SSH and database workbench' },
 })
 console.log(files.map((folder) => resolve(folder, 'QueryPier.exe')).join('\n'))
