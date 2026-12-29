@@ -116,11 +116,13 @@ class Session implements SqlSession {
       (await db.catalog(database, only)).map((table) => ({
         name: table.name,
         type: table.type,
+        ...(table.comment ? { comment: table.comment } : {}),
         columns: table.columns.map((c) => ({
           name: c.name,
           type: c.type,
           primary: c.pk > 0,
           ...(c.pk ? { primaryOrder: c.pk } : {}),
+          ...(c.comment ? { comment: c.comment } : {}),
         })),
       })),
     )

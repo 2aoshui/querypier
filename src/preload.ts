@@ -5,8 +5,8 @@ const services = Object.fromEntries(
 ) as unknown as Services
 const bridge: Bridge = {
   ...services,
-  write: (id, text) => ipcRenderer.send('input', id, text),
-  resize: (id, cols, rows) => ipcRenderer.send('size', id, cols, rows),
+  write: (id, text, termId) => ipcRenderer.send('input', id, text, termId),
+  resize: (id, cols, rows, termId) => ipcRenderer.send('size', id, cols, rows, termId),
   window: (action) => ipcRenderer.send('frame', action),
   onShell: (callback) => {
     const handler = (_: unknown, event: ShellEvent) => callback(event)

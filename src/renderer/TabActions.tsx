@@ -1,6 +1,18 @@
 import { useState } from 'react'
-import { ArrowLeftToLine, ArrowRightToLine, CopyMinus, Rows3, Layers, Save, X } from 'lucide-react'
+import {
+  ArrowLeftToLine,
+  ArrowRightToLine,
+  CopyMinus,
+  Pin,
+  PinOff,
+  Rows3,
+  Layers,
+  Save,
+  SquareTerminal,
+  X,
+} from 'lucide-react'
 import { message, type Tab } from './model'
+import type { Profile } from '../shared/types'
 import { Modal } from './Dialogs'
 import { ContextMenu, type MenuState } from './ContextMenu'
 
@@ -16,6 +28,9 @@ export function TabActions({
   closeTab,
   removeTabs,
   disconnect,
+  closeShell,
+  openNewTerminal,
+  togglePin,
 }: {
   wrap: boolean
   toggle: () => void
@@ -26,15 +41,34 @@ export function TabActions({
   closeTab: (t: Tab) => void
   removeTabs: (t: Tab[]) => void
   disconnect: (id: string) => Promise<void>
+  closeShell: (t: Tab) => Promise<void>
+  openNewTerminal: (profile: Profile) => void
+  togglePin: (t: Tab) => void
 }) {
   const [batch, stage] = useState<string[]>([])
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
   const targets = tabs.filter((tab) => batch.includes(tab.id))
+  const targetIds = new Set(targets.map((t) => t.id))
   const unsaved = targets.filter((t) => t.dirty)
   const shells = targets.filter((t) => t.profile.kind === 'ssh')
+  const disconnectIds = new Set(
+    shells
+      .map((t) => t.profile.id)
+      .filter((pid) => !tabs.some((o) => !targetIds.has(o.id) && o.profile.id === pid)),
+  )
   function request(items: Tab[]) {
-    if (!items.some((t) => t.dirty || t.profile.kind === 'ssh')) return removeTabs(items)
+    if (!items.length) return
+    const ids = new Set(items.map((t) => t.id))
+    const willDisconnect = items.some(
+      (t) => t.profile.kind === 'ssh' && !tabs.some((o) => !ids.has(o.id) && o.profile.id === t.profile.id),
+    )
+    if (!items.some((t) => t.dirty) && !willDisconnect) {
+      for (const tab of items) {
+        if (tab.profile.kind === 'ssh') void closeShell(tab)
+      }
+      return removeTabs(items)
+    }
     report('')
     stage(items.map((t) => t.id))
   }
@@ -50,7 +84,10 @@ export function TabActions({
             return
           }
         }
-      for (const tab of shells) await disconnect(tab.profile.id)
+      for (const id of disconnectIds) await disconnect(id)
+      for (const tab of shells) {
+        if (!disconnectIds.has(tab.profile.id)) await closeShell(tab)
+      }
       removeTabs(targets)
       stage([])
     } catch (e) {
@@ -64,13 +101,21 @@ export function TabActions({
       <Modal title={'关闭 ' + targets.length + ' 个标签'} busy={busy} close={() => stage([])}>
         <p>
           以下标签将关闭。{unsaved.length > 0 && '其中 ' + unsaved.length + ' 个查询尚未保存。'}
-          {shells.length > 0 && '将断开 ' + shells.length + ' 个 SSH 会话，并中止其中的文件传输。'}
+          {disconnectIds.size > 0 && '将断开 ' + disconnectIds.size + ' 个 SSH 连接，并中止其中的文件传输。'}
         </p>
         <div className="close-list">
           {targets.map((t) => (
             <div key={t.id}>
               <span>{t.profile.name === t.name ? t.name : t.profile.name + ' · ' + t.name}</span>
-              <small>{t.dirty ? '未保存' : t.profile.kind === 'ssh' ? '断开 SSH' : ''}</small>
+              <small>
+                {t.dirty
+                  ? '未保存'
+                  : t.profile.kind === 'ssh'
+                    ? disconnectIds.has(t.profile.id)
+                      ? '断开 SSH'
+                      : '关闭终端'
+                    : ''}
+              </small>
             </div>
           ))}
         </div>
@@ -102,32 +147,52 @@ export function TabActions({
   const i = tabs.findIndex((t) => t.id === menu.id),
     t = tabs[i]
   if (menu.id && !t) return null
+  const unpinnedAll = tabs.filter((o) => !o.pinned)
   const items: MenuState['items'] = []
-  if (t)
+  if (t) {
+    const others = tabs.filter((o) => o.id !== t.id && !o.pinned)
+    const left = tabs.slice(0, i).filter((o) => !o.pinned)
+    const right = tabs.slice(i + 1).filter((o) => !o.pinned)
+    items.push({
+      icon: t.pinned ? PinOff : Pin,
+      label: t.pinned ? '取消固定' : '固定到最前',
+      run: () => togglePin(t),
+    })
+    if (t.profile.kind === 'ssh') {
+      items.push({ icon: SquareTerminal, label: '新开终端标签', run: () => openNewTerminal(t.profile) })
+    }
     items.push(
+      null,
       { icon: X, label: '关闭当前标签', hint: 'Ctrl+W', run: () => closeTab(t) },
       {
         icon: CopyMinus,
         label: '关闭其他标签',
-        disabled: tabs.length < 2,
-        run: () => request(tabs.filter((o) => o.id !== t.id)),
+        disabled: !others.length,
+        run: () => request(others),
       },
       null,
       {
         icon: ArrowLeftToLine,
         label: '关闭左侧标签',
-        disabled: i <= 0,
-        run: () => request(tabs.slice(0, i)),
+        disabled: !left.length,
+        run: () => request(left),
       },
       {
         icon: ArrowRightToLine,
         label: '关闭右侧标签',
-        disabled: i >= tabs.length - 1,
-        run: () => request(tabs.slice(i + 1)),
+        disabled: !right.length,
+        run: () => request(right),
       },
       null,
     )
-  items.push({ icon: Layers, label: '关闭全部标签', disabled: !tabs.length, run: () => request(tabs) })
+  }
+  const allTargets = unpinnedAll.length ? unpinnedAll : tabs
+  items.push({
+    icon: Layers,
+    label: unpinnedAll.length && unpinnedAll.length < tabs.length ? '关闭未固定标签' : '关闭全部标签',
+    disabled: !allTargets.length,
+    run: () => request(allTargets),
+  })
   items.push(null, { icon: Rows3, label: wrap ? '单行显示标签' : '多行显示标签', run: toggle })
   return <ContextMenu menu={{ ...menu, title: t?.name || '工作台', items }} close={hide} />
 }

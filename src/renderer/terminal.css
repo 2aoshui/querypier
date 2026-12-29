@@ -6,7 +6,7 @@
   flex: 1;
   color: var(--text);
   background: var(--panel);
-  font-size: 13px;
+  font-size: var(--font-ui);
 }
 
 .ssh-toolbar {
@@ -14,7 +14,7 @@
   align-items: center;
   gap: 4px;
   padding: 0 12px;
-  height: 40px;
+  height: var(--ssh-bar-h);
   flex: none;
   border-bottom: 1px solid var(--border);
 }
@@ -135,13 +135,13 @@
 }
 .quick-bar {
   position: relative;
-  height: 42px;
+  height: var(--quick-bar-h);
   flex: none;
   gap: 6px;
   padding: 6px 9px;
   border-top: 1px solid var(--border);
   background: var(--panel);
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
 }
 .quick-bar .quick-toggle,
 .quick-bar .quick-target,
@@ -171,7 +171,7 @@
   color: #fff;
 }
 .quick-input {
-  height: 29px;
+  height: max(27px, calc(var(--font-terminal) + 15px));
   min-width: 0;
   flex: 1;
   border: 1px solid var(--line);
@@ -194,7 +194,7 @@
   flex: 1;
   min-width: 0;
   padding: 0 9px;
-  font: 13px var(--mono);
+  font: max(12px, calc(var(--font-terminal) - 1px)) var(--mono);
 }
 .quick-popup {
   position: absolute;
@@ -457,11 +457,11 @@
 .dir-line {
   display: flex;
   align-items: center;
-  height: 25px;
+  height: max(var(--dir-line-h), calc(var(--font-table) + 12px));
   width: max-content;
   min-width: 100%;
   color: var(--secondary);
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-table) - 1px));
 }
 .dir-line:hover {
   background: var(--hover);
@@ -518,8 +518,8 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  min-height: 28px;
-  font-size: 12px;
+  min-height: max(var(--sftp-row-h), calc(var(--font-table) * 1.85 + 4px));
+  font-size: max(11px, calc(var(--font-table) - 1px));
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -536,7 +536,7 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  min-height: 27px;
+  min-height: max(var(--sftp-row-h), calc(var(--font-table) * 1.85 + 4px));
   background: var(--panel);
   color: var(--muted);
   border-bottom: 1px solid var(--border);
@@ -574,7 +574,7 @@
   justify-content: center;
 }
 .sftp-row span.fc-mode {
-  font: 12px var(--mono);
+  font: max(11px, calc(var(--font-table) - 1px)) var(--mono);
 }
 .dir-icon {
   color: var(--blue);

@@ -42,6 +42,7 @@ export function Editor({
   save,
   changed,
   active,
+  appearance,
 }: {
   tab: Tab
   objects: DbObject[]
@@ -50,6 +51,7 @@ export function Editor({
   save: () => void
   changed: (doc: Text, initial: boolean) => void
   active: boolean
+  appearance?: string
 }) {
   const root = useRef<HTMLDivElement>(null)
   const actions = useRef({ run, save, changed })
@@ -125,6 +127,6 @@ export function Editor({
   }, [active, objects, tab.id, tab.profile.kind])
   useEffect(() => {
     if (active) editor.current?.requestMeasure()
-  }, [active])
+  }, [active, appearance])
   return <div className="editor" ref={root} />
 }

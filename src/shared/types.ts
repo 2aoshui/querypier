@@ -29,7 +29,8 @@ export interface DbObject {
   active?: boolean
   name: string
   type: string
-  columns?: { name: string; type: string; primary?: boolean; primaryOrder?: number }[]
+  comment?: string
+  columns?: { name: string; type: string; primary?: boolean; primaryOrder?: number; comment?: string }[]
 }
 export interface SyncPlan {
   summary: string

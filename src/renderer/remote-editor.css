@@ -64,13 +64,13 @@ dialog:has(.remote-editor) header {
   color: var(--muted);
 }
 .remote-content .cm-editor {
-  font-size: 14px;
+  font-size: var(--font-editor);
 }
 .remote-content .cm-lineNumbers .cm-gutterElement {
-  line-height: 24.08px;
+  line-height: calc(var(--font-editor) * var(--editor-lh));
 }
 .remote-log {
-  font: 14px/1.7 var(--mono);
+  font: var(--font-editor)/var(--editor-lh) var(--mono);
   margin: 0;
   padding: 12px;
   white-space: pre-wrap;

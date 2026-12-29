@@ -50,6 +50,7 @@ type Props = {
   ensure: Ensure
   openTable: (o: DbObject) => void
   online: string[]
+  editorAppearance?: string
 }
 function requiresConfirmation(p: Profile, statement: string) {
   if (isSql(p)) return !/^(SELECT|SHOW|EXPLAIN|DESCRIBE|DESC|USE)\b/i.test(statement)
@@ -78,6 +79,7 @@ export function Workbench({
   refresh,
   ensure,
   online,
+  editorAppearance,
 }: Props) {
   const [busy, wait] = useState(false)
   const [result, show] = useState<Grid>()
@@ -453,6 +455,7 @@ export function Workbench({
           <Editor
             tab={tab}
             active={active}
+            appearance={editorAppearance}
             objects={objects}
             editor={editor}
             run={run}

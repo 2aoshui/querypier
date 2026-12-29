@@ -1,5 +1,5 @@
 import { Children, useLayoutEffect, useState, useRef, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, ChevronDown, Rows3, Rows2, Check } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ChevronDown, Rows3, Rows2, Check, Pin } from 'lucide-react'
 import type { Tab } from './model'
 type Props = {
   tabs: Tab[]
@@ -159,6 +159,7 @@ export function TabStrip({ tabs, active, select, children, tools, wrap, toggle }
                   className={active === t.id ? 'picked' : ''}
                 >
                   <span>
+                    {t.pinned && <Pin size={12} className="tab-pin" />}
                     {t.dirty ? '● ' : ''}
                     {t.name}
                   </span>

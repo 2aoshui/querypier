@@ -10,16 +10,18 @@ import { linuxMonitor } from './ssh-monitor'
 export interface SshOptions {
   dataDir: string
   confirmHost: (fingerprint: string) => Promise<boolean>
-  onData: (data: string) => void
+  onData: (data: string, termId: string) => void
   onClose: (reason: string) => void
+  onShellClose?: (termId: string, reason: string) => void
 }
 
 export interface SshSession extends ReturnType<typeof textOperations> {
   database(host: string, port: number): Promise<ClientChannel>
-  start(cols: number, rows: number): Promise<void>
-  writable(): boolean
-  write(text: string): void
-  resize(cols: number, rows: number): void
+  start(cols: number, rows: number, termId?: string): Promise<void>
+  writable(termId?: string): boolean
+  write(text: string, termId?: string): void
+  resize(cols: number, rows: number, termId?: string): void
+  closeShell(termId?: string): void
   monitor(): Promise<Usage>
   list(path: string): Promise<DirectoryListing>
   changeFile(directory: string, change: FileChange): Promise<void>
@@ -68,6 +70,8 @@ function dimension(value: number, fallback: number) {
   return Number.isInteger(value) && value > 0 && value <= 65535 ? value : fallback
 }
 
+const DEFAULT_TERM = 'default'
+
 export async function openSsh(profile: Profile, options: SshOptions): Promise<SshSession> {
   if (profile.kind !== 'ssh' || !profile.host || !profile.user) throw new Error('请填写 SSH 主机和用户名')
   let credentials
@@ -80,14 +84,16 @@ export async function openSsh(profile: Profile, options: SshOptions): Promise<Ss
   }
 
   const client = new Client()
-  let shell: ClientChannel | undefined
-  let opening: Promise<void> | undefined
+  const channels = new Map<string, ClientChannel>()
+  const openings = new Map<string, Promise<void>>()
   let closed = false
   let ready = false
   let verificationError: Error | undefined
   const close = (reason = 'SSH 已断开') => {
     if (closed) return
     closed = true
+    channels.clear()
+    openings.clear()
     client.end()
     if (ready) options.onClose(reason)
   }
@@ -142,11 +148,13 @@ export async function openSsh(profile: Profile, options: SshOptions): Promise<Ss
       })
     },
     monitor: linuxMonitor(client),
-    async start(cols, rows) {
+    async start(cols, rows, termId = DEFAULT_TERM) {
       if (closed) throw new Error('SSH 连接已关闭')
-      if (shell) return shell.setWindow(dimension(rows, 24), dimension(cols, 80), 0, 0)
-      if (opening) return opening
-      opening = new Promise<void>((resolve, reject) => {
+      const existing = channels.get(termId)
+      if (existing) return existing.setWindow(dimension(rows, 24), dimension(cols, 80), 0, 0)
+      const pending = openings.get(termId)
+      if (pending) return pending
+      const opening = new Promise<void>((resolve, reject) => {
         const pty = { term: 'xterm-256color', cols: dimension(cols, 80), rows: dimension(rows, 24) }
         client.shell(pty, (error, channel) => {
           if (error) return reject(error)
@@ -154,29 +162,48 @@ export async function openSsh(profile: Profile, options: SshOptions): Promise<Ss
             channel.close()
             return reject(new Error('SSH 连接已关闭'))
           }
-          shell = channel
-          channel.on('error', (err: Error) => close(err.message))
-          channel.once('close', () => close('远程终端已退出'))
+          channels.set(termId, channel)
+          const finishChannel = (reason: string) => {
+            if (channels.get(termId) !== channel) return
+            channels.delete(termId)
+            if (closed) return
+            if (options.onShellClose) options.onShellClose(termId, reason)
+            else close(reason)
+          }
+          channel.on('error', (err: Error) => finishChannel(err.message))
+          channel.once('close', () => finishChannel('远程终端已退出'))
           // Decode each stream separately, including UTF-8 sequences split across SSH packets.
           for (const output of [channel, channel.stderr]) {
             output.setEncoding('utf8')
             output.on('data', (text: string) => {
-              if (!closed) options.onData(text)
+              if (!closed && channels.get(termId) === channel) options.onData(text, termId)
             })
           }
           resolve()
         })
       }).finally(() => {
-        opening = undefined
+        openings.delete(termId)
       })
+      openings.set(termId, opening)
       return opening
     },
-    writable: () => !closed && !!shell?.writable,
-    write(text) {
-      if (!closed && shell?.writable) shell.write(text)
+    writable: (termId = DEFAULT_TERM) => !closed && !!channels.get(termId)?.writable,
+    write(text, termId = DEFAULT_TERM) {
+      const ch = channels.get(termId)
+      if (!closed && ch?.writable) ch.write(text)
     },
-    resize(cols, rows) {
-      if (!closed) shell?.setWindow(dimension(rows, 24), dimension(cols, 80), 0, 0)
+    resize(cols, rows, termId = DEFAULT_TERM) {
+      if (!closed) channels.get(termId)?.setWindow(dimension(rows, 24), dimension(cols, 80), 0, 0)
+    },
+    closeShell(termId = DEFAULT_TERM) {
+      const ch = channels.get(termId)
+      if (!ch) return
+      channels.delete(termId)
+      try {
+        ch.close()
+      } catch {
+        // Ignore close errors on an already closing channel.
+      }
     },
     close: () => close(),
   }

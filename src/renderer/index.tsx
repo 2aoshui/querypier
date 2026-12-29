@@ -23,6 +23,7 @@ import {
   HardDrive,
   ShieldCheck,
   Check,
+  Pin,
 } from 'lucide-react'
 import { sampleIds } from '../shared/api'
 import type { Profile, DbObject, Kind } from '../shared/types'
@@ -63,10 +64,10 @@ const pier = window.pier
 function Mark() {
   return (
     <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
-      <path d="M3 10 16 3l13 7v12l-13 7-13-7Z" stroke="#aea1ff" strokeWidth="2.4" strokeLinejoin="round" />
+      <path d="M3 10 16 3l13 7v12l-13 7-13-7Z" stroke="var(--accent)" strokeWidth="2.4" strokeLinejoin="round" />
       <path
         d="m9 12 5 4-5 4M17 20h6"
-        stroke="#aea1ff"
+        stroke="var(--accent)"
         strokeWidth="2.5"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -185,11 +186,26 @@ function App() {
       spin((a) => a.filter((k) => k !== id))
     }
   }
+  const tabsRef = useRef<Tab[]>(tabs)
+  tabsRef.current = tabs
+  const activeRef = useRef(active)
+  activeRef.current = active
   function nextQueryName() {
-    const used = new Set(tabs.map((t) => t.name))
+    const used = new Set(tabsRef.current.map((t) => t.name))
     let number = 1
     while (used.has('查询 ' + number)) number++
     return '查询 ' + number
+  }
+  function nextSshName(profile: Profile) {
+    const used = new Set(
+      tabsRef.current
+        .filter((t) => !t.detached && t.profile.id === profile.id)
+        .map((t) => t.name),
+    )
+    if (!used.has(profile.name)) return profile.name
+    let number = 2
+    while (used.has(`${profile.name} (${number})`)) number++
+    return `${profile.name} (${number})`
   }
   function append(
     profile: Profile,
@@ -202,7 +218,7 @@ function App() {
     const ssh = profile.kind === 'ssh'
     const sample = profile.id === sampleIds[0] && !fresh && !obj
     const name = ssh
-      ? profile.name
+      ? nextSshName(profile)
       : obj
         ? (profile.kind === 'mysql' ? profile.database + '.' : '') + obj.name
         : sample
@@ -223,6 +239,18 @@ function App() {
     }
     setTabs((a) => [...a, tab])
     select(tab.id)
+  }
+  async function openNewTerminal(profile: Profile) {
+    if (profile.kind !== 'ssh' || busy.includes(profile.id)) return
+    const gate = gatewayFor(profile, profiles)
+    if (!online.includes(profile.id) && (!profile.saved || (gate && !gate.saved)))
+      return open({ type: 'login', p: profile })
+    try {
+      await ensure(profile)
+      append(profile, undefined, true)
+    } catch (e) {
+      notify(message(e), true)
+    }
   }
   async function connect(
     profile: Profile,
@@ -280,23 +308,43 @@ function App() {
     await pier.disconnect(id)
     clear(id)
   }
+  async function closeShell(tab: Tab) {
+    await pier.closeShell(tab.profile.id, tab.id).catch(() => {})
+  }
   function closeTab(t: Tab, discard = false) {
     if (t.dirty && !discard) {
       select(t.id)
       return setClosing(t.id)
     }
     setClosing('')
-    if (t.profile.kind === 'ssh') return open({ type: 'disconnect', p: t.profile })
+    if (t.profile.kind === 'ssh') {
+      const hasOther = tabs.some((o) => o.id !== t.id && !o.detached && o.profile.id === t.profile.id)
+      if (!hasOther) return open({ type: 'disconnect', p: t.profile })
+      void closeShell(t)
+      removeTabs([t])
+      return
+    }
     removeTabs([t])
   }
   function removeTabs(removed: Tab[]) {
     const ids = new Set(removed.map((t) => t.id))
-    if (ids.has(active)) {
-      const i = tabs.findIndex((tab) => tab.id === active)
-      const remaining = [...tabs.slice(i + 1), ...tabs.slice(0, i).reverse()]
+    const currentActive = activeRef.current
+    if (ids.has(currentActive)) {
+      const list = tabsRef.current
+      const i = list.findIndex((tab) => tab.id === currentActive)
+      const remaining = [...list.slice(i + 1), ...list.slice(0, i).reverse()]
       select(remaining.find((t) => !ids.has(t.id))?.id || '')
     }
     setTabs((a) => a.filter((t) => !ids.has(t.id)))
+  }
+  function togglePin(target: Tab) {
+    setTabs((list) => {
+      const rest = list.filter((item) => item.id !== target.id)
+      if (!target.pinned) return [{ ...target, pinned: true }, ...rest]
+      const unpinned = { ...target, pinned: false }
+      const pinnedCount = rest.filter((item) => item.pinned).length
+      return [...rest.slice(0, pinnedCount), unpinned, ...rest.slice(pinnedCount)]
+    })
   }
   function tabMenu(e: React.MouseEvent, t?: Tab) {
     e.preventDefault()
@@ -307,17 +355,35 @@ function App() {
   }
   const edit = (p: Profile) => open({ type: 'edit', p })
   function newQuery() {
-    if (p && p.kind !== 'ssh' && !current?.detached) append(p, undefined, true)
+    if (p && p.kind === 'ssh' && !current?.detached) void openNewTerminal(p)
+    else if (p && p.kind !== 'ssh' && !current?.detached) append(p, undefined, true)
     else add()
   }
   useEffect(() => {
     reload()
-      .then((list) => connect(list[0]))
+      .then((list) => {
+        const demo = list.find((item) => item.id === sampleIds[0])
+        if (demo) return connect(demo)
+      })
       .catch((e) => notify(message(e), true))
     return pier.onShell((e) => {
       if (e.closed) {
         clear(e.id, true)
         notify(e.closed, true)
+      } else if (e.shellClosed && e.termId) {
+        const exited = tabsRef.current.find((t) => t.id === e.termId)
+        const hasOther = tabsRef.current.some(
+          (t) => t.id !== e.termId && !t.detached && t.profile.id === e.id,
+        )
+        if (hasOther) {
+          if (exited) {
+            removeTabs([exited])
+            notify('终端「' + exited.name + '」已退出')
+          }
+        } else {
+          void disconnect(e.id).catch(() => clear(e.id, true))
+          notify(e.shellClosed, true)
+        }
       }
     })
   }, [])
@@ -389,22 +455,31 @@ function App() {
               </span>
               <span className="grow">{a.kind === 'sqlite' ? a.database : a.host + ':' + a.port}</span>
               {on ? (
-                <button onClick={() => open({ type: 'disconnect', p: a })}>
-                  <Power />
-                  断开连接
-                </button>
+                <>
+                  {a.kind === 'ssh' && (
+                    <button onClick={() => void openNewTerminal(a)}>
+                      <SquareTerminal />
+                      新开终端
+                    </button>
+                  )}
+                  <button onClick={() => open({ type: 'disconnect', p: a })}>
+                    <Power />
+                    断开连接
+                  </button>
+                  <button className="icon" title="删除" onClick={() => open({ type: 'delete', p: a })}>
+                    <Trash2 />
+                  </button>
+                </>
               ) : (
                 <>
                   {!sampleIds.includes(a.id) && (
-                    <>
-                      <button className="icon" title="编辑" onClick={() => edit(a)}>
-                        <Settings2 />
-                      </button>
-                      <button className="icon" title="删除" onClick={() => open({ type: 'delete', p: a })}>
-                        <Trash2 />
-                      </button>
-                    </>
+                    <button className="icon" title="编辑" onClick={() => edit(a)}>
+                      <Settings2 />
+                    </button>
                   )}
+                  <button className="icon" title="删除" onClick={() => open({ type: 'delete', p: a })}>
+                    <Trash2 />
+                  </button>
                   <button onClick={() => connect(a)}>
                     <PlugZap />
                     连接
@@ -420,6 +495,7 @@ function App() {
   return (
     <div
       data-theme={prefs.theme.id}
+      data-density={prefs.density}
       style={prefs.style}
       className={'app' + (light ? ' light' : '') + (!side ? ' collapsed' : '') + (wrap ? ' wrap-tabs' : '')}
     >
@@ -442,7 +518,13 @@ function App() {
             <>
               <button
                 className="icon"
-                title={p && p.kind !== 'ssh' && !current?.detached ? '新建查询 (Ctrl+T)' : '新建连接'}
+                title={
+                  p && p.kind === 'ssh' && !current?.detached
+                    ? '新开终端窗口'
+                    : p && p.kind !== 'ssh' && !current?.detached
+                      ? '新建查询 (Ctrl+T)'
+                      : '新建连接'
+                }
                 onClick={newQuery}
               >
                 <Plus />
@@ -483,17 +565,18 @@ function App() {
           </button>
           {tabs.map((t) => (
             <div
-              className={'tab ' + (t === current ? 'active' : '')}
+              className={'tab' + (t === current ? ' active' : '') + (t.pinned ? ' pinned' : '')}
               key={t.id}
               onContextMenu={(e) => tabMenu(e, t)}
               onAuxClick={(e) => {
-                if (e.button === 1) {
+                if (e.button === 1 && !t.pinned) {
                   e.preventDefault()
                   closeTab(t)
                 }
               }}
             >
               <button title={t.profile.name + ' · ' + t.name} onClick={() => select(t.id)}>
+                {t.pinned && <Pin size={12} className="tab-pin" />}
                 {t.profile.kind === 'ssh' ? (
                   <SquareTerminal />
                 ) : isSql(t.profile) && t.objectType ? (
@@ -551,6 +634,7 @@ function App() {
           remove={(p) => open({ type: 'delete', p })}
           add={(path) => add('ssh', path)}
           edit={edit}
+          openNewTerminal={(profile) => void openNewTerminal(profile)}
           connect={connect}
           disconnect={(id) => open({ type: 'disconnect', p: profiles.find((t) => t.id === id)! })}
           refresh={refresh}
@@ -564,10 +648,22 @@ function App() {
               <div className="page-body">
                 {t.profile.kind === 'ssh' ? (
                   <Terminal
+                    tabId={t.id}
                     appearance={prefs.theme.id}
-                    sessions={tabs.filter((tab) => tab.profile.kind === 'ssh').map((tab) => tab.profile)}
+                    density={prefs.density}
+                    defaultFontSize={prefs.fonts.terminal}
+                    sessions={tabs
+                      .filter((tab) => tab.profile.kind === 'ssh' && !tab.detached)
+                      .map((tab) => ({
+                        targetId: tab.profile.id + '::' + tab.id,
+                        name: tab.name,
+                        user: tab.profile.user,
+                        host: tab.profile.host,
+                        port: tab.profile.port,
+                      }))}
                     profile={t.profile}
                     active={t === current}
+                    onNewTerminal={() => void openNewTerminal(t.profile)}
                     notify={notify}
                   />
                 ) : isSql(t.profile) && t.objectType && t.object ? (
@@ -592,6 +688,7 @@ function App() {
                   />
                 ) : (
                   <Workbench
+                    editorAppearance={prefs.fonts.editor + ':' + prefs.density}
                     newQuery={() => append(t.profile, undefined, true)}
                     switchProfile={(profile) =>
                       setTabs((rows) =>
@@ -738,7 +835,11 @@ function App() {
           >
             <p>
               {dialog.type === 'delete'
-                ? '删除「' + dialog.p.name + '」的本地连接配置？数据库文件和远端数据会保留。'
+                ? online.includes(dialog.p.id)
+                  ? '删除「' +
+                    dialog.p.name +
+                    '」将先断开当前连接并关闭相关标签，数据库文件和远端数据会保留。'
+                  : '删除「' + dialog.p.name + '」的本地连接配置？数据库文件和远端数据会保留。'
                 : '断开「' + dialog.p.name + '」并关闭相关标签？未保存的编辑内容会丢失。'}
             </p>
             <footer>
@@ -749,6 +850,7 @@ function App() {
                 onClick={async () => {
                   try {
                     if (dialog.type === 'delete') {
+                      if (online.includes(dialog.p.id)) await disconnect(dialog.p.id)
                       await pier.remove(dialog.p.id)
                       await reload()
                     } else await disconnect(dialog.p.id)
@@ -774,6 +876,9 @@ function App() {
         closeTab={closeTab}
         removeTabs={removeTabs}
         disconnect={disconnect}
+        closeShell={closeShell}
+        openNewTerminal={(profile) => void openNewTerminal(profile)}
+        togglePin={togglePin}
       />
       {settings && <Settings prefs={prefs} updater={updater} close={() => configure(false)} />}
       {showUpdate && <UpdateDialog updater={updater} close={() => setShowUpdate(false)} />}

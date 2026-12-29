@@ -79,11 +79,28 @@ test('SSH 跳板与数据库凭据隔离，引用中的跳板不能被删除或�
   store.remove(jump.id)
 })
 
-test('unknown IDs and sample IDs cannot be modified through profiles', (t) => {
-  const { store } = fixture(t)
+test('unknown IDs cannot be modified, and built-in sample connections can be removed persistently', (t) => {
+  const { store, dir, cipher } = fixture(t)
   assert.throws(() => store.save({ ...draft, id: '../bad' }, false))
   assert.throws(() => store.save({ ...draft, id: 'pier-demo' }, false))
-  assert.throws(() => store.remove('pier-replica'))
   assert.throws(() => store.save({ ...draft, port: 70000 }, false))
   assert.throws(() => store.save({ ...draft, host: 'https://invalid/' }, false))
+
+  store.remove('pier-replica')
+  assert.equal(
+    store.list().some((p) => p.id === 'pier-replica'),
+    false,
+  )
+  assert.throws(() => store.get('pier-replica'))
+  assert.throws(() => store.remove('pier-replica'))
+
+  const reopened = new ProfileStore(dir, cipher)
+  assert.equal(
+    reopened.list().some((p) => p.id === 'pier-replica'),
+    false,
+  )
+  assert.equal(
+    reopened.list().some((p) => p.id === 'pier-demo'),
+    true,
+  )
 })

@@ -28,6 +28,8 @@ import {
   PlugZap,
   ListCollapse,
   ListTree,
+  SquareTerminal,
+  X,
 } from 'lucide-react'
 import { Engine } from './Dialogs'
 import { GroupDialog, orderGroups, type GroupEdit } from './GroupDialog'
@@ -151,10 +153,11 @@ function Node({
               open(true)
             }
           }}
-          title={o.name}
+          title={o.comment ? o.name + '\n' + o.comment : o.name}
         >
           <Icon size={14} />
-          <span>{o.name}</span>
+          <span className="obj-name">{o.name}</span>
+          {o.comment && <small className="tree-comment">{o.comment}</small>}
         </button>
         {!isSql(p) && <small>{o.type}</small>}
       </div>
@@ -174,7 +177,7 @@ function Node({
             onContextMenu={(e) => menu(e, p, o, c)}
             className="tree-row column"
             key={c.name}
-            title={c.name + ' ' + c.type}
+            title={c.comment ? c.name + ' ' + c.type + '\n' + c.comment : c.name + ' ' + c.type}
           >
             {c.primary ? (
               <KeyRound size={12} color="var(--number)" />
@@ -183,8 +186,9 @@ function Node({
             ) : (
               <Columns3 size={12} />
             )}
-            <span>{c.name}</span>
-            <small>{c.type}</small>
+            <span className="col-name">{c.name}</span>
+            {c.comment && <small className="col-comment">{c.comment}</small>}
+            <small className="col-type">{c.type}</small>
           </div>
         ))}
     </>
@@ -204,6 +208,7 @@ interface Props extends ObjectProps {
   remove: (profile: Profile) => void
   add: (path?: string) => void
   edit: (profile: Profile) => void
+  openNewTerminal: (profile: Profile) => void
 
   disconnect: (id: string) => void
   refresh: (id: string) => void
@@ -226,27 +231,49 @@ export function Sidebar({
   loadSchema,
   openSchema,
   edit,
+  openNewTerminal,
   connect,
   disconnect,
   refresh,
 }: Props) {
   const [term, search] = useState('')
   const tree = useRef<HTMLDivElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [searchClosed, setSearchClosed] = useState<string[]>([])
   const [collapsed, toggle] = useState<string[]>([])
   const folded = term ? searchClosed : collapsed
+  function clearSearch() {
+    search('')
+    setSearchClosed([])
+    if (tree.current) tree.current.scrollTop = 0
+    searchInput.current?.focus()
+  }
   function flipVisible(k: string) {
     if (!term) return flip(k)
     setSearchClosed((a) => (a.includes(k) ? a.filter((x) => x !== k) : [...a, k]))
   }
   const flip = (key: string) => toggle((a) => (a.includes(key) ? a.filter((k) => k !== key) : [...a, key]))
-  const matches = (input: string) => input.toLowerCase().includes(term.toLowerCase())
+  const matches = (input?: string) => !!input && input.toLowerCase().includes(term.toLowerCase())
+  const matchObject = (o: DbObject) =>
+    matches(o.name) ||
+    matches(o.comment) ||
+    !!o.columns?.some((c) => matches(c.name) || matches(c.comment))
   const groups = Map.groupBy(profiles, (p) => p.group || '我的连接')
   const [menu, setMenu] = useState<MenuState>()
   const [dialog, show] = useState<GroupEdit>()
   const [drag, highlight] = useState('')
+  const [selectedId, selectProfile] = useState('')
   const keys = paths.map((path) => 'group_' + path)
   const create = (path = '') => show({ op: 'create', path })
+  function openProfile(p: Profile, on: boolean) {
+    selectProfile(p.id)
+    if (p.kind === 'ssh' && on) {
+      openNewTerminal(p)
+      return
+    }
+    if (folded.includes(p.id)) flipVisible(p.id)
+    connect(p)
+  }
   async function change(action: GroupChange) {
     await window.pier.changeGroup(action)
     await reload()
@@ -282,7 +309,17 @@ export function Sidebar({
     ]
     const items: MenuState['items'] = p
       ? [
-          { label: on ? '打开连接' : '连接', icon: PlugZap, run: () => connect(p) },
+          {
+            label: on ? '打开连接' : '连接',
+            icon: PlugZap,
+            run: () => {
+              if (folded.includes(p.id)) flipVisible(p.id)
+              connect(p)
+            },
+          },
+          ...(p.kind === 'ssh'
+            ? [{ label: '新开终端窗口', icon: SquareTerminal, run: () => openNewTerminal(p) }]
+            : []),
           ...(on && isSql(p)
             ? objectItems(services, p).slice(0, p.kind === 'mysql' && !p.database ? 1 : 2)
             : []),
@@ -291,13 +328,9 @@ export function Sidebar({
             ? [{ label: '刷新对象', icon: RefreshCw, run: () => refresh(p.id) }]
             : []),
           ...(on ? [{ label: '断开连接', icon: Power, run: () => disconnect(p.id) }] : []),
-          ...(!sample
-            ? [
-                null,
-                { label: '编辑连接', disabled: on, icon: Pencil, run: () => edit(p) },
-                { label: '删除连接', icon: Trash2, danger: true, disabled: on, run: () => remove(p) },
-              ]
-            : []),
+          null,
+          ...(!sample ? [{ label: '编辑连接', disabled: on, icon: Pencil, run: () => edit(p) }] : []),
+          { label: '删除连接', icon: Trash2, danger: true, run: () => remove(p) },
         ]
       : [
           ...base,
@@ -320,7 +353,17 @@ export function Sidebar({
     setMenu({ x: e.clientX, y: e.clientY, title: p?.name || path || '连接管理', items })
   }
   return (
-    <aside>
+    <aside
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+          e.preventDefault()
+          e.stopPropagation()
+          searchInput.current?.focus()
+          searchInput.current?.select()
+        }
+      }}
+    >
       {resize}
       <div className="side-title">
         连接管理
@@ -336,15 +379,34 @@ export function Sidebar({
       <label className="search">
         <Search />
         <input
+          ref={searchInput}
           aria-label="搜索连接或对象"
-          placeholder="搜索连接或对象"
+          placeholder="搜索连接或对象 (Ctrl+F)"
           value={term}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && term) {
+              e.preventDefault()
+              clearSearch()
+            }
+          }}
           onChange={(e) => {
             search(e.target.value)
             setSearchClosed([])
             if (tree.current) tree.current.scrollTop = 0
           }}
         />
+        {term && (
+          <button
+            type="button"
+            className="search-clear"
+            aria-label="清空搜索"
+            title="清空搜索 (Esc)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={clearSearch}
+          >
+            <X size={13} />
+          </button>
+        )}
       </label>
       <ObjectContext.Provider value={objectMenu}>
         <ColumnContext.Provider value={readColumns}>
@@ -355,8 +417,8 @@ export function Sidebar({
               if (parts.slice(1).some((_, i) => folded.includes('group_' + parts.slice(0, i + 1).join('/'))))
                 return null
               const matching = (p: Profile, o: DbObject) =>
-                matches(o.name) ||
-                (p.kind === 'mysql' && objects[schemaKey(p.id, o.name)]?.some((t) => matches(t.name)))
+                matchObject(o) ||
+                (p.kind === 'mysql' && objects[schemaKey(p.id, o.name)]?.some((t) => matchObject(t)))
               const children = list.filter(
                 (p) =>
                   matches(p.name + ' ' + engines[p.kind].label + ' ' + name) ||
@@ -424,19 +486,30 @@ export function Sidebar({
                       return (
                         <div className="connection" key={id}>
                           <div
-                            className={'tree-row profile ' + (here ? 'here' : '')}
+                            className={
+                              'tree-row profile' + (here ? ' here' : '') + (selectedId === id ? ' selected' : '')
+                            }
                             draggable
                             onDragStart={(e) => {
                               e.dataTransfer.setData('application/x-querypier-profile', p.id)
                               e.dataTransfer.effectAllowed = 'move'
                             }}
                             onDragEnd={() => highlight('')}
-                            onContextMenu={(e) => context(e, name, p)}
+                            onContextMenu={(e) => {
+                              selectProfile(id)
+                              context(e, name, p)
+                            }}
                           >
                             <button
                               className="toggle"
-                              title={on ? '展开或折叠' : '连接'}
-                              onClick={() => (on ? flipVisible(id) : connect(p))}
+                              title={on && p.kind !== 'ssh' ? '展开或折叠' : '双击连接'}
+                              onClick={() => {
+                                selectProfile(id)
+                                if (on && p.kind !== 'ssh') flipVisible(id)
+                              }}
+                              onDoubleClick={() => {
+                                if (!on || p.kind === 'ssh') openProfile(p, on)
+                              }}
                             >
                               {show && p.kind !== 'ssh' ? (
                                 <ChevronDown size={13} />
@@ -446,11 +519,20 @@ export function Sidebar({
                             </button>
                             <button
                               className="link"
-                              onClick={() => {
-                                if (folded.includes(id)) flipVisible(id)
-                                connect(p)
+                              onClick={() => selectProfile(id)}
+                              onDoubleClick={() => openProfile(p, on)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  openProfile(p, on)
+                                }
                               }}
-                              title={engines[p.kind].label + ' · ' + p.name}
+                              title={
+                                engines[p.kind].label +
+                                ' · ' +
+                                p.name +
+                                (on ? (p.kind === 'ssh' ? '（双击新开终端）' : '（双击打开）') : '（双击连接）')
+                              }
                             >
                               <div className="engine">
                                 <Engine kind={p.kind} />
@@ -464,6 +546,11 @@ export function Sidebar({
                               <>
                                 <small>{engines[p.kind].label}</small>
                                 <div className="tree-actions">
+                                  {on && p.kind === 'ssh' && (
+                                    <button title="新开终端窗口" onClick={() => openNewTerminal(p)}>
+                                      <Plus size={14} />
+                                    </button>
+                                  )}
                                   {on && p.kind !== 'ssh' && (
                                     <button title="刷新对象" onClick={() => refresh(id)}>
                                       <RefreshCw size={13} />
@@ -474,18 +561,23 @@ export function Sidebar({
                                       <Power size={14} />
                                     </button>
                                   ) : (
-                                    !sampleIds.includes(id) && (
-                                      <button title="管理连接" onClick={() => edit(p)}>
-                                        <Settings2 size={14} />
+                                    <>
+                                      {!sampleIds.includes(id) && (
+                                        <button title="管理连接" onClick={() => edit(p)}>
+                                          <Settings2 size={14} />
+                                        </button>
+                                      )}
+                                      <button title="删除连接" onClick={() => remove(p)}>
+                                        <Trash2 size={13} />
                                       </button>
-                                    )
+                                    </>
                                   )}
                                 </div>
                               </>
                             )}
                           </div>
                           {show && p.kind !== 'ssh' && (
-                            <div className="branch">
+                            <div className="branch" onClick={() => selectProfile('')}>
                               {content.map((o) =>
                                 o.type === 'database' ? (
                                   <SchemaNode
@@ -574,7 +666,15 @@ function SchemaNode({
   const [err, report] = useState('')
   const p = { ...profile, database: db.name }
   const selected = current?.profile.database === db.name
-  const children = contents?.filter((o) => o.name.toLowerCase().includes(filter.toLowerCase()))
+  const query = filter.toLowerCase()
+  const children = contents?.filter(
+    (o) =>
+      o.name.toLowerCase().includes(query) ||
+      (o.comment && o.comment.toLowerCase().includes(query)) ||
+      !!o.columns?.some(
+        (c) => c.name.toLowerCase().includes(query) || (c.comment && c.comment.toLowerCase().includes(query)),
+      ),
+  )
   const [hiddenFilter, hideFilter] = useState(false)
   useEffect(() => hideFilter(false), [filter])
   const expanded = filter ? !hiddenFilter : shown

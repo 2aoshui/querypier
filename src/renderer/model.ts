@@ -78,6 +78,7 @@ export interface Tab {
   request?: TableRequest
   revision?: number
   pageSize?: number
+  pinned?: boolean
   id: string
   profile: Profile
   name: string

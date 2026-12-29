@@ -139,3 +139,63 @@ test('SFTP · UTF-8 读写、实时尾部、同大小冲突及二进制保护', 
   await assert.rejects(read(), /上限/)
   assert.equal((await ssh.readRemote('/demo', name, true)).text.length, 65536)
 })
+
+test('SSH 支持单连接多开独立终端窗口，关闭其一不影响其余会话', { timeout: 15000 }, async (t) => {
+  const { sendLine } = await import('../src/main/ssh-commands')
+  const { profile, options } = await fixture(t)
+  const output = new Map<string, string>()
+  const waiters = new Map<string, { expected: string; resolve: () => void }>()
+  const waitFor = (termId: string, expected: string) =>
+    new Promise<void>((resolve) => {
+      if ((output.get(termId) ?? '').includes(expected)) return resolve()
+      waiters.set(termId, { expected, resolve })
+    })
+  let sessionClosed = 0
+  const shellCloses: string[] = []
+  const ssh = await openSsh(profile, {
+    ...options,
+    onData: (chunk, termId) => {
+      const next = (output.get(termId) ?? '') + chunk
+      output.set(termId, next)
+      const waiter = waiters.get(termId)
+      if (waiter && next.includes(waiter.expected)) {
+        waiters.delete(termId)
+        waiter.resolve()
+      }
+    },
+    onShellClose: (termId) => {
+      shellCloses.push(termId)
+    },
+    onClose: () => {
+      sessionClosed++
+    },
+  })
+  t.after(() => ssh.close())
+  await ssh.start(80, 24, 'tab-1')
+  await ssh.start(100, 30, 'tab-2')
+
+  const p1 = waitFor('tab-1', 'alpha')
+  const p2 = waitFor('tab-2', 'beta')
+  ssh.write('alpha', 'tab-1')
+  ssh.write('beta', 'tab-2')
+  await Promise.all([p1, p2])
+  assert.equal(output.get('tab-1')?.includes('beta'), false)
+  assert.equal(output.get('tab-2')?.includes('alpha'), false)
+
+  // Broadcast via profileId::termId reaches both independent PTYs.
+  const b1 = waitFor('tab-1', 'sync-cmd\r')
+  const b2 = waitFor('tab-2', 'sync-cmd\r')
+  const map = new Map([[profile.id, ssh]])
+  sendLine(map, [`${profile.id}::tab-1`, `${profile.id}::tab-2`], 'sync-cmd')
+  await Promise.all([b1, b2])
+
+  // Closing tab-1 must keep tab-2 and the underlying SSH connection alive.
+  ssh.closeShell('tab-1')
+  assert.equal(ssh.writable('tab-1'), false)
+  assert.equal(ssh.writable('tab-2'), true)
+  assert.equal(sessionClosed, 0)
+  const p3 = waitFor('tab-2', 'still-alive')
+  ssh.write('still-alive', 'tab-2')
+  await p3
+  assert.equal(shellCloses.length, 0)
+})

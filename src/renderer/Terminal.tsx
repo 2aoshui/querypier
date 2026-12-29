@@ -1,19 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { Eraser, LockKeyhole, Minus, Plus, GripHorizontal } from 'lucide-react'
+import { Eraser, LockKeyhole, Minus, Plus, GripHorizontal, SquareTerminal } from 'lucide-react'
 import type { Profile } from '../shared/types'
-import { QuickBar, type DraftHandle } from './QuickBar'
+import { QuickBar, type DraftHandle, type SessionTarget } from './QuickBar'
 import { followShell } from './shell-path'
 import { RemoteFiles } from './RemoteFiles'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
 interface Props {
+  tabId: string
   profile: Profile
   appearance: string
-  sessions: Profile[]
+  density: string
+  defaultFontSize: number
+  sessions: SessionTarget[]
   active: boolean
+  onNewTerminal: () => void
   notify: (message: string, error?: boolean) => void
 }
 
@@ -21,13 +25,27 @@ function reason(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-export function Terminal({ appearance, profile, sessions, active, notify }: Props) {
+function terminalLineHeight(density: string) {
+  return density === 'compact' ? 1.12 : density === 'spacious' ? 1.32 : 1.2
+}
+
+export function Terminal({
+  tabId,
+  appearance,
+  density,
+  defaultFontSize,
+  profile,
+  sessions,
+  active,
+  onNewTerminal,
+  notify,
+}: Props) {
   const { id } = profile
   const element = useRef<HTMLDivElement>(null)
   const terminal = useRef<XTerm | null>(null)
   const fitter = useRef<FitAddon | null>(null)
   const [dimensions, setDimensions] = useState('')
-  const [fontSize, setFontSize] = useState(14)
+  const [fontSize, setFontSize] = useState(defaultFontSize)
   const [failure, setFailure] = useState('')
   const [retry, setRetry] = useState(0)
   const [cwd, setCwd] = useState('')
@@ -37,25 +55,29 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
   const draft = useRef<DraftHandle>(null)
 
   useEffect(() => {
+    setFontSize(defaultFontSize)
+  }, [defaultFontSize])
+
+  useEffect(() => {
     const host = element.current!
     const term = new XTerm({
       theme: {
-        background: '#11131a',
-        foreground: '#e5e7f2',
-        cursor: '#b4aaff',
-        cursorAccent: '#11131a',
-        selectionBackground: '#6358ac94',
-        black: '#242631',
-        red: '#ff8498',
-        green: '#75d8b4',
-        yellow: '#f1cc85',
-        blue: '#8eafff',
-        magenta: '#c499f5',
-        cyan: '#76dced',
+        background: '#222428',
+        foreground: '#bcbec4',
+        cursor: '#74a5fa',
+        cursorAccent: '#222428',
+        selectionBackground: '#74a5fa55',
+        black: '#2b2d30',
+        red: '#e56b73',
+        green: '#6aab73',
+        yellow: '#cf8e6d',
+        blue: '#56a8f5',
+        magenta: '#b38ec4',
+        cyan: '#2aacb8',
       },
       fontFamily: 'Cascadia Mono, Consolas, monospace',
-      lineHeight: 1.2,
-      fontSize: 14,
+      lineHeight: terminalLineHeight(density),
+      fontSize: defaultFontSize,
       cursorBlink: true,
       scrollback: 10000,
     })
@@ -75,14 +97,16 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
       return !(key === 'v' || (key === 'c' && term.hasSelection()))
     })
     const unsubscribe = window.pier.onShell((event) => {
-      if (event.id === id && event.data) term.write(event.data)
+      if (event.id === id && (!event.termId || event.termId === tabId) && event.data) {
+        term.write(event.data)
+      }
     })
     term.onData((text) => {
-      if (started) window.pier.write(id, text)
+      if (started) window.pier.write(id, text, tabId)
     })
     term.onResize(({ cols, rows }) => {
       setDimensions(cols + ' × ' + rows)
-      if (started) window.pier.resize(id, cols, rows)
+      if (started) window.pier.resize(id, cols, rows, tabId)
     })
     const refit = () => {
       if (host.clientWidth && host.clientHeight) fit.fit()
@@ -94,12 +118,14 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
       const { cols, rows } = term
       setDimensions(cols + ' × ' + rows)
       window.pier
-        .start(id, cols, rows)
+        .start(id, cols, rows, tabId)
         .then(() => {
           if (disposed) return
           started = true
           enable(true)
-          if (term.cols !== cols || term.rows !== rows) window.pier.resize(id, term.cols, term.rows)
+          if (term.cols !== cols || term.rows !== rows) {
+            window.pier.resize(id, term.cols, term.rows, tabId)
+          }
         })
         .catch((error) => {
           if (!disposed) setFailure(reason(error))
@@ -115,7 +141,7 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
       stopFollowing()
       term.dispose()
     }
-  }, [id, retry])
+  }, [id, tabId, retry])
   useEffect(() => {
     if (!terminal.current || !element.current) return
     const colors = getComputedStyle(element.current)
@@ -133,16 +159,21 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
       yellow: color('number'),
       magenta: color('keyword'),
     }
-  }, [appearance, retry, id])
+  }, [appearance, retry, id, tabId])
 
   useEffect(() => {
     const term = terminal.current
-    if (!active || !term) return
+    const host = element.current
+    if (!term) return
     term.options.fontSize = fontSize
-    term.focus()
-    // Font changes update cell dimensions without necessarily resizing the enclosing panel.
-    fitter.current?.fit()
-  }, [active, fontSize, retry, id])
+    term.options.lineHeight = terminalLineHeight(density)
+    // Font and density changes update cell dimensions without necessarily resizing the enclosing panel.
+    if (active && host?.clientWidth && host.clientHeight) fitter.current?.fit()
+  }, [active, fontSize, density, retry, id, tabId])
+
+  useEffect(() => {
+    if (active) terminal.current?.focus()
+  }, [active, retry, id, tabId])
 
   return (
     <div className="ssh-workbench">
@@ -157,13 +188,17 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
         <button title="缩小字号" disabled={fontSize <= 10} onClick={() => setFontSize(fontSize - 1)}>
           <Minus size={14} />
         </button>
-        <button title="重置字号" onClick={() => setFontSize(14)}>
+        <button title={'重置为默认字号 (' + defaultFontSize + 'px)'} onClick={() => setFontSize(defaultFontSize)}>
           {fontSize}px
         </button>
         <button title="放大字号" disabled={fontSize >= 26} onClick={() => setFontSize(fontSize + 1)}>
           <Plus size={14} />
         </button>
         <span className="ssh-divider" />
+        <button title="在同一服务器上新开一个独立终端窗口" onClick={onNewTerminal}>
+          <SquareTerminal size={14} />
+          新开终端
+        </button>
         <button
           title="清除滚动记录"
           onClick={() => {
@@ -191,7 +226,14 @@ export function Terminal({ appearance, profile, sessions, active, notify }: Prop
           </div>
         )}
       </div>
-      <QuickBar id={id} ready={ready} active={active} sessions={sessions} notify={notify} draft={draft} />
+      <QuickBar
+        targetId={id + '::' + tabId}
+        ready={ready}
+        active={active}
+        sessions={sessions}
+        notify={notify}
+        draft={draft}
+      />
       {filesVisible && (
         <div
           className="file-splitter"

@@ -131,7 +131,12 @@ function setup(win: BrowserWindow) {
     const client = await openSsh(p, {
       dataDir: dir,
       confirmHost: confirmHost(p),
-      onData: (data) => send({ id, data }),
+      onData: (data, termId) => send({ id, termId, data }),
+      onShellClose: (termId, reason) => {
+        if (!test && shells.get(id) === client) {
+          send({ id, termId, shellClosed: reason || '远程终端已退出' })
+        }
+      },
       onClose: (reason) => {
         if (!test && shells.get(id) === client) {
           shells.delete(id)
@@ -205,7 +210,7 @@ function setup(win: BrowserWindow) {
     },
     async remove(id) {
       store.remove(id)
-      groups.forget(id)
+      groups.forget(id, store.list())
     },
     async chooseKey() {
       const path = await choose('选择 SSH 私钥')
@@ -307,7 +312,10 @@ function setup(win: BrowserWindow) {
         total: Math.round(totalmem() / 2 ** 30),
       }
     },
-    start: (id, cols, rows) => shell(id).start(cols, rows),
+    start: (id, cols, rows, termId) => shell(id).start(cols, rows, termId),
+    async closeShell(id, termId) {
+      shells.get(id)?.closeShell(termId)
+    },
     list: (id, path) => shell(id).list(path),
     async quickCommands() {
       return commands.list()
@@ -361,11 +369,11 @@ function setup(win: BrowserWindow) {
       if (!valid(event)) throw Error('无效窗口')
       return Reflect.apply(api[name], api, args)
     })
-  ipcMain.on('input', (e, id, text) => {
-    if (valid(e)) shells.get(id)?.write(text)
+  ipcMain.on('input', (e, id, text, termId) => {
+    if (valid(e)) shells.get(id)?.write(text, termId)
   })
-  ipcMain.on('size', (e, id, cols, rows) => {
-    if (valid(e)) shells.get(id)?.resize(cols, rows)
+  ipcMain.on('size', (e, id, cols, rows, termId) => {
+    if (valid(e)) shells.get(id)?.resize(cols, rows, termId)
   })
   ipcMain.on('frame', (e, action) => {
     if (!valid(e)) return
@@ -414,7 +422,7 @@ else
         minHeight: 660,
         show: false,
         frame: false,
-        backgroundColor: '#14161c',
+        backgroundColor: '#1e1f22',
         webPreferences: {
           preload: join(__dirname, 'preload.cjs'),
           contextIsolation: true,

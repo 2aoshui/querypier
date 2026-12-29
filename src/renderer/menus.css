@@ -16,7 +16,7 @@
   -webkit-app-region: no-drag;
 }
 .context-menu .context-title {
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
   font-weight: 500;
   color: var(--muted);
   padding: 6px 10px 9px;
@@ -27,8 +27,8 @@
 .app .context-menu button {
   display: flex;
   width: 100%;
-  padding: 7px 10px;
-  font-size: 13px;
+  padding: var(--menu-item-py) 10px;
+  font-size: var(--font-ui);
   gap: 10px;
   text-align: left;
   justify-content: start;
@@ -133,14 +133,14 @@ dialog .danger-text {
 
 .schema-line {
   gap: 4px;
-  height: 30px;
+  height: max(var(--schema-height), calc(var(--font-sidebar) + 12px));
   padding-left: 4px;
 }
 .schema-line .link {
   gap: 4px;
 }
 .schema-line .link span {
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-sidebar) - 1px));
 }
 .schema-line.in-use .link {
   color: var(--blue);
@@ -168,7 +168,7 @@ dialog .danger-text {
 .schema-branch .no-objects {
   color: var(--muted);
   padding: 5px 12px;
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-sidebar) - 1px));
 }
 
 .titlebar nav {
@@ -209,7 +209,7 @@ dialog .danger-text {
   margin-left: auto;
 }
 .app.wrap-tabs {
-  grid-template-rows: auto minmax(0, 1fr) 26px;
+  grid-template-rows: auto minmax(0, 1fr) var(--status-h);
 }
 .title-tools {
   display: flex;
@@ -220,11 +220,11 @@ dialog .danger-text {
 .wrap-tabs .titlebar {
   position: relative;
   --logo-width: 196px;
-  min-height: 43px;
+  min-height: calc(var(--wrap-tab-h) + 1px);
 }
 .wrap-tabs .brand,
 .wrap-tabs .title-tools {
-  height: 42px;
+  height: var(--wrap-tab-h);
   position: absolute;
   top: 0;
   z-index: 10;
@@ -244,7 +244,7 @@ dialog .danger-text {
 }
 .tab-main {
   margin: 0 var(--tools-width, 325px) 0 var(--logo-width);
-  height: 42px;
+  height: var(--wrap-tab-h);
   display: flex;
   -webkit-app-region: drag;
 }
@@ -257,12 +257,12 @@ dialog .danger-text {
   flex-wrap: wrap;
   overflow-y: auto;
   overflow-x: hidden;
-  max-height: 84px;
+  max-height: calc(var(--wrap-tab-h) * 2);
   scrollbar-width: thin;
 }
 .wrap-tabs .tab,
 .wrap-tabs .tab.active {
-  height: 42px;
+  height: var(--wrap-tab-h);
   margin: 0;
   max-width: 100%;
   border-bottom: 1px solid var(--border);
@@ -274,8 +274,8 @@ dialog .danger-text {
   flex: none;
 }
 .tree {
-  --group-height: 33px;
-  --profile-height: 35px;
+  --group-h: max(var(--group-height), calc(var(--font-sidebar) + 14px));
+  --profile-h: max(var(--profile-height), calc(var(--font-sidebar) + 16px));
   isolation: isolate;
   scroll-padding-top: 100px;
 }
@@ -289,15 +289,15 @@ dialog .danger-text {
 .tree .group-entry {
   top: 0;
   z-index: 4;
-  height: var(--group-height);
+  height: var(--group-h);
 }
 .tree .profile {
-  top: var(--group-height);
+  top: var(--group-h);
   z-index: 3;
-  height: var(--profile-height);
+  height: var(--profile-h);
 }
 .tree .schema-line {
-  top: calc(var(--group-height) + var(--profile-height));
+  top: calc(var(--group-h) + var(--profile-h));
   z-index: 2;
   margin-left: 27px;
   background: var(--panel);
@@ -306,6 +306,12 @@ dialog .danger-text {
 .tree .profile:hover,
 .tree .schema-line:hover {
   background: var(--hover);
+  border-radius: 5px;
+}
+.tree .profile.selected,
+.tree .profile.selected:hover {
+  background: var(--focus);
+  color: var(--accent);
   border-radius: 5px;
 }
 .tree .schema-branch {

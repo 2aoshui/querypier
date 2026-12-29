@@ -68,7 +68,8 @@ export interface Services {
   saveScript(text: string): Promise<boolean>
   monitor(id: string): Promise<Usage>
   stats(): Promise<{ cpu: number; ram: number; total: number }>
-  start(id: string, cols: number, rows: number): Promise<void>
+  start(id: string, cols: number, rows: number, termId?: string): Promise<void>
+  closeShell(id: string, termId: string): Promise<void>
   quickCommands(): Promise<QuickCommand[]>
   saveCommand(command: QuickCommand): Promise<QuickCommand[]>
   removeCommand(id: string): Promise<QuickCommand[]>
@@ -117,13 +118,15 @@ export interface UpdateState {
 }
 export type ShellEvent = {
   id: string
+  termId?: string
   data?: string
   closed?: string
+  shellClosed?: string
   progress?: { current: number; total: number; name: string }
 }
 export interface Bridge extends Services {
-  write(id: string, text: string): void
-  resize(id: string, cols: number, rows: number): void
+  write(id: string, text: string, termId?: string): void
+  resize(id: string, cols: number, rows: number, termId?: string): void
   onShell(callback: (event: ShellEvent) => void): () => void
   onUpdate(callback: (state: UpdateState) => void): () => void
   window(action: 'close' | 'minimize' | 'maximize' | 'reload' | 'inspect'): void
@@ -164,6 +167,7 @@ export const calls = [
   'monitor',
   'stats',
   'start',
+  'closeShell',
   'quickCommands',
   'saveCommand',
   'removeCommand',

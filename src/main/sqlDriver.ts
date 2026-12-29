@@ -30,6 +30,7 @@ export interface Table {
   name: string
   type: 'table' | 'view'
   engine: string
+  comment?: string
   columns: Column[]
 }
 
@@ -274,13 +275,23 @@ export class MySQL {
   }
   async tables(database: string) {
     if (!database) throw Error('请先选择数据库')
-    const [rows] = await this.connection
-      .promise()
-      .query<RowDataPacket[]>({ sql: 'SHOW FULL TABLES FROM ' + quote(database), rowsAsArray: true })
-    return rows.map((row) => ({
-      name: String(row[0]),
-      type: String(row[1]).includes('VIEW') ? 'view' : 'table',
-    }))
+    const [rows] = await this.connection.promise().execute<RowDataPacket[]>(
+      `SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT
+       FROM INFORMATION_SCHEMA.TABLES
+       WHERE TABLE_SCHEMA=?
+       ORDER BY TABLE_NAME`,
+      [database],
+    )
+    return rows.map((row) => {
+      const type = String(row.TABLE_TYPE).includes('VIEW') ? 'view' : 'table'
+      const raw = String(row.TABLE_COMMENT ?? '').trim()
+      const comment = type === 'view' && raw === 'VIEW' ? '' : raw
+      return {
+        name: String(row.TABLE_NAME),
+        type,
+        ...(comment ? { comment } : {}),
+      }
+    })
   }
   async databases() {
     const current = await this.currentDatabase()
@@ -300,7 +311,7 @@ export class MySQL {
     if (!schema) return []
     const [rows] = await this.connection.promise().execute<RowDataPacket[]>(
       `
-      SELECT t.TABLE_NAME, t.TABLE_TYPE, t.ENGINE, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE,
+      SELECT t.TABLE_NAME, t.TABLE_TYPE, t.ENGINE, t.TABLE_COMMENT, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE,
         c.COLUMN_DEFAULT, c.EXTRA, c.COLUMN_COMMENT, c.COLLATION_NAME, p.ORDINAL_POSITION AS pk
       FROM INFORMATION_SCHEMA.TABLES t
       JOIN INFORMATION_SCHEMA.COLUMNS c ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME
@@ -312,13 +323,19 @@ export class MySQL {
     const tables = new Map<string, Table>()
     for (const r of rows) {
       const name = r.TABLE_NAME
-      if (!tables.has(name))
+      if (!tables.has(name)) {
+        const type = r.TABLE_TYPE === 'VIEW' ? 'view' : 'table'
+        const raw = String(r.TABLE_COMMENT ?? '').trim()
+        const comment = type === 'view' && raw === 'VIEW' ? '' : raw
         tables.set(name, {
           name,
-          type: r.TABLE_TYPE === 'VIEW' ? 'view' : 'table',
+          type,
           engine: r.ENGINE,
+          ...(comment ? { comment } : {}),
           columns: [],
         })
+      }
+      const colComment = String(r.COLUMN_COMMENT ?? '').trim()
       tables.get(name)!.columns.push({
         name: r.COLUMN_NAME,
         type: r.COLUMN_TYPE,
@@ -326,7 +343,7 @@ export class MySQL {
         notNull: r.IS_NULLABLE === 'NO',
         defaultValue: r.COLUMN_DEFAULT,
         extra: r.EXTRA,
-        comment: r.COLUMN_COMMENT,
+        comment: colComment || undefined,
         collation: r.COLLATION_NAME ?? '',
       })
     }

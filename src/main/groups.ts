@@ -63,11 +63,22 @@ export class Groups {
     })
   }
   // An explicit edit in the connection dialog replaces its previous tree override.
-  forget(id: string) {
-    if (!Object.hasOwn(this.tree.assignments, id)) return
+  forget(id: string, remaining?: Profile[]) {
+    const hadAssignment = Object.hasOwn(this.tree.assignments, id)
     const assignments = { ...this.tree.assignments }
     delete assignments[id]
-    this.write({ ...this.tree, assignments })
+    let paths = this.tree.paths
+    if (remaining && paths.includes('未分组')) {
+      const stillHasUngrouped = remaining.some((p) => {
+        const group = assignments[p.id] || p.group || '我的连接'
+        return belongs(group, '未分组')
+      })
+      if (!stillHasUngrouped) {
+        paths = paths.filter((n) => !belongs(n, '未分组'))
+      }
+    }
+    if (!hadAssignment && paths === this.tree.paths) return
+    this.write({ paths, assignments })
   }
   private write(next: Layout) {
     writeFileSync(this.path + '.tmp', JSON.stringify(next, null, 2), { mode: 0o600 })

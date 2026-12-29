@@ -17,7 +17,7 @@
   background: var(--panel);
   color: var(--secondary);
   width: clamp(217px, 17vw, 295px);
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-sidebar) - 1px));
   min-width: 0;
   flex: none;
 }
@@ -57,13 +57,13 @@ button.inspector-hidden {
 .inspect-title {
   color: var(--text);
   border-bottom: 1px solid var(--border);
-  height: 40px;
-  padding: 0 10px 0 14px;
+  height: var(--inspect-head-h);
+  padding: 0 10px 0 var(--inspect-pad);
   flex: none;
   gap: 4px;
 }
 .inspect-title > b {
-  font-size: 13px;
+  font-size: var(--font-sidebar);
   margin-left: 3px;
 }
 .inspect-title > svg {
@@ -78,14 +78,14 @@ button.inspector-hidden {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 0 14px 15px;
+  padding: 0 var(--inspect-pad) var(--inspect-pad);
   user-select: text;
 }
 .inspector p,
 .inspector small {
   color: var(--muted);
   line-height: 1.6;
-  font-size: 11.5px;
+  font-size: max(10.5px, calc(var(--font-sidebar) - 1.5px));
   overflow-wrap: anywhere;
 }
 .inspect-error {
@@ -110,7 +110,7 @@ button.inspector-hidden {
   display: block;
   color: var(--muted);
   margin: 6px 0;
-  font: 12px/1.5 var(--mono);
+  font: max(11px, calc(var(--font-sidebar) - 1px))/1.5 var(--mono);
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -118,7 +118,7 @@ button.inspector-hidden {
   border-top: 1px solid var(--border);
   margin: 14px 0 12px;
   padding-top: 12px;
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-sidebar) - 1px));
   color: var(--text);
 }
 .inspector h4 svg {
@@ -157,7 +157,7 @@ button.inspector-hidden {
 }
 .load-avg {
   margin-top: 15px;
-  font-size: 13px;
+  font-size: var(--font-sidebar);
 }
 .load-avg span {
   display: grid;
@@ -165,7 +165,7 @@ button.inspector-hidden {
   text-align: center;
 }
 .load-avg small {
-  font-size: 10px;
+  font-size: max(10px, calc(var(--font-sidebar) - 3px));
 }
 .inspector select {
   background: var(--input);
@@ -180,10 +180,10 @@ button.inspector-hidden {
   margin-left: auto;
   max-width: 46%;
   padding: 2px 3px;
-  font-size: 11px;
+  font-size: max(10px, calc(var(--font-sidebar) - 2px));
 }
 .traffic {
-  font: 11.5px var(--mono);
+  font: max(10.5px, calc(var(--font-sidebar) - 1.5px)) var(--mono);
   flex-wrap: wrap;
 }
 .traffic > span {
@@ -205,22 +205,22 @@ button.inspector-hidden {
   padding-top: 12px;
 }
 .inspect-choice {
-  padding: 13px;
+  padding: var(--inspect-pad);
 }
 .inspect-choice select {
   width: 100%;
-  height: 32px;
-  font: 13px var(--mono);
+  height: max(var(--search-h), calc(var(--font-sidebar) + 14px));
+  font: var(--font-sidebar) var(--mono);
   padding: 0 8px;
 }
 .inspect-choice div {
   color: var(--muted);
-  font-size: 11px;
+  font-size: max(10px, calc(var(--font-sidebar) - 2px));
   padding: 9px 1px 0;
   overflow-wrap: anywhere;
 }
 .inspect-tabs {
-  margin: 0 13px 10px;
+  margin: 0 var(--inspect-pad) 10px;
   gap: 2px;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -238,8 +238,8 @@ button.inspector-hidden {
   font-weight: 600;
 }
 .inspect-search {
-  margin: 0 13px 6px;
-  height: 29px;
+  margin: 0 var(--inspect-pad) 6px;
+  height: max(27px, calc(var(--search-h) - 3px));
   padding: 0 8px;
   border-radius: 5px;
   border: 1px solid var(--border);
@@ -252,11 +252,11 @@ button.inspector-hidden {
   color: var(--text);
 }
 .inspect-scroll.fields {
-  padding: 0 13px 10px;
+  padding: 0 var(--inspect-pad) 10px;
 }
 .inspect-field {
   border-bottom: 1px solid var(--border);
-  padding: 11px 0;
+  padding: var(--inspect-item-py) 0;
   min-width: 0;
   flex-wrap: wrap;
   gap: 6px;
@@ -277,12 +277,12 @@ button.inspector-hidden {
   color: var(--number);
 }
 .inspect-field code {
-  font: 11px var(--mono);
+  font: max(10px, calc(var(--font-sidebar) - 2px)) var(--mono);
   margin-left: auto;
   color: var(--blue);
 }
 .inspect-index {
-  padding: 10px 0;
+  padding: var(--inspect-item-py) 0;
   border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
@@ -291,7 +291,7 @@ button.inspector-hidden {
   margin-bottom: 4px;
 }
 .ddl-copy {
-  margin: 0 14px 8px;
+  margin: 0 var(--inspect-pad) 8px;
 }
 .ddl-copy button {
   padding: 5px 7px;
@@ -301,7 +301,7 @@ button.inspector-hidden {
 .ddl-text {
   margin: 0 10px 12px;
   padding: 11px 9px;
-  font: 12px/1.75 var(--mono);
+  font: max(11px, calc(var(--font-editor) - 1px))/var(--editor-lh) var(--mono);
   color: var(--text);
   background: var(--bg);
   border-radius: 6px;

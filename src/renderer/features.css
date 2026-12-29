@@ -81,7 +81,7 @@ dialog.wide {
 }
 .row-actions {
   flex: none;
-  padding: 8px 14px;
+  padding: var(--row-actions-pad);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -101,7 +101,7 @@ dialog.wide {
   border-color: var(--accent);
 }
 .table-search select {
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
   color: var(--secondary);
   max-width: 134px;
   background: var(--bar);
@@ -109,7 +109,7 @@ dialog.wide {
   padding: 4px;
 }
 .table-search input {
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
   width: clamp(130px, 16vw, 248px);
   padding-inline: 6px;
 }
@@ -120,11 +120,11 @@ dialog.wide {
   color: var(--accent);
 }
 .table-data th {
-  height: 52px;
+  height: max(var(--table-data-head-h), calc(var(--font-table) * 2.5 + 16px));
 }
 .table-data th > small {
   display: block;
-  font: 10px var(--mono);
+  font: max(10px, calc(var(--font-table) - 2.5px)) var(--mono);
   margin-top: 3px;
   line-height: 1.2;
   max-width: 185px;
@@ -132,7 +132,7 @@ dialog.wide {
   text-overflow: ellipsis;
 }
 .table-data td {
-  height: 34px;
+  height: max(var(--cell-h), calc(var(--font-table) * 1.9 + 8px));
   cursor: default;
 }
 .table-data td:hover {
@@ -334,7 +334,7 @@ dialog .value-input:focus {
   margin-left: auto;
 }
 dialog .value-input {
-  font: 13px/1.6 var(--mono);
+  font: var(--font-editor)/var(--editor-lh) var(--mono);
 }
 .index-info {
   height: clamp(350px, 56vh, 640px);
@@ -362,7 +362,7 @@ dialog .value-input {
   padding: 15px;
   border-radius: 7px;
   background: var(--bg);
-  font: 13px/1.65 var(--mono);
+  font: var(--font-editor)/var(--editor-lh) var(--mono);
   color: var(--secondary);
 }
 @media (max-width: 1150px) {

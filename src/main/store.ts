@@ -42,6 +42,8 @@ function clean(p: Profile): Profile {
 export class ProfileStore {
   private entries: Entry[]
   private file: string
+  private hiddenFile: string
+  private hiddenSamples: Set<string>
   constructor(
     dir: string,
     private cipher: Cipher,
@@ -49,9 +51,16 @@ export class ProfileStore {
     this.file = join(dir, 'profiles.json')
     this.entries = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : []
     if (!Array.isArray(this.entries)) throw Error('连接配置文件无效')
+    this.hiddenFile = join(dir, 'hidden-samples.json')
+    const hidden = existsSync(this.hiddenFile) ? JSON.parse(readFileSync(this.hiddenFile, 'utf8')) : []
+    if (!Array.isArray(hidden)) throw Error('示例连接配置无效')
+    this.hiddenSamples = new Set(hidden.filter((v): v is string => typeof v === 'string'))
   }
   list() {
-    return [...samples, ...this.entries.map(({ profile, secret }) => ({ ...profile, saved: !!secret }))]
+    return [
+      ...samples.filter((s) => !this.hiddenSamples.has(s.id)),
+      ...this.entries.map(({ profile, secret }) => ({ ...profile, saved: !!secret })),
+    ]
   }
   get(id: string) {
     const profile = this.list().find((p) => p.id === id)
@@ -74,6 +83,11 @@ export class ProfileStore {
     writeFileSync(this.file + '.tmp', JSON.stringify(next, null, 2), { mode: 0o600 })
     renameSync(this.file + '.tmp', this.file)
     this.entries = next
+  }
+  private saveHidden(next: Set<string>) {
+    writeFileSync(this.hiddenFile + '.tmp', JSON.stringify([...next], null, 2), { mode: 0o600 })
+    renameSync(this.hiddenFile + '.tmp', this.hiddenFile)
+    this.hiddenSamples = next
   }
   resolve(p: Profile): Profile {
     if (samples.some((s) => s.id === p.id)) return this.get(p.id)
@@ -102,6 +116,13 @@ export class ProfileStore {
     return this.get(profile.id)
   }
   remove(id: string) {
+    if (samples.some((s) => s.id === id)) {
+      this.get(id)
+      const next = new Set(this.hiddenSamples)
+      next.add(id)
+      this.saveHidden(next)
+      return
+    }
     this.previous(this.get(id))
     this.protectRoute(id)
     this.replace(this.entries.filter((e) => e.profile.id !== id))

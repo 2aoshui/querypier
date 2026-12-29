@@ -17,21 +17,28 @@ import {
   ArrowUpRight,
   CornerDownLeft,
 } from 'lucide-react'
-import type { Profile, QuickCommand } from '../shared/types'
+import type { QuickCommand } from '../shared/types'
 import { message, type Notify } from './model'
 import { Modal } from './Dialogs'
 
 type Menu = 'commands' | 'history' | 'targets'
 export type DraftHandle = { fill: (text: string) => void }
+export interface SessionTarget {
+  targetId: string
+  name: string
+  user: string
+  host: string
+  port: number
+}
 interface Props {
-  id: string
+  targetId: string
   active: boolean
   ready: boolean
-  sessions: Profile[]
+  sessions: SessionTarget[]
   notify: Notify
   draft: Ref<DraftHandle>
 }
-export function QuickBar({ id, active, ready, sessions, notify, draft }: Props) {
+export function QuickBar({ targetId, active, ready, sessions, notify, draft }: Props) {
   const [text, type] = useState('')
   const [items, list] = useState<QuickCommand[]>([])
   const [filter, search] = useState('')
@@ -42,7 +49,7 @@ export function QuickBar({ id, active, ready, sessions, notify, draft }: Props) 
   const cursor = useRef(-1),
     saved = useRef('')
   const [all, broadcast] = useState(false)
-  const [pending, confirm] = useState<{ targets: Profile[]; line: string }>()
+  const [pending, confirm] = useState<{ targets: SessionTarget[]; line: string }>()
   const [busy, wait] = useState(false)
   const [maxHeight, limit] = useState(340)
   const input = useRef<HTMLInputElement>(null)
@@ -96,7 +103,7 @@ export function QuickBar({ id, active, ready, sessions, notify, draft }: Props) 
   }, [active])
   useEffect(() => {
     broadcast(false)
-  }, [sessions.map((p) => p.id).join(',')])
+  }, [sessions.map((p) => p.targetId).join(',')])
   function popup(name: Menu) {
     limit(Math.min(370, Math.max(145, (bar.current?.getBoundingClientRect().top || 380) - 54)))
     search('')
@@ -126,7 +133,7 @@ export function QuickBar({ id, active, ready, sessions, notify, draft }: Props) 
     if (!ready || busy || !text.trim()) return
     open(undefined)
     if (multiple) confirm({ targets: sessions, line: text })
-    else void send([id], text)
+    else void send([targetId], text)
   }
   return (
     <>
@@ -323,7 +330,7 @@ export function QuickBar({ id, active, ready, sessions, notify, draft }: Props) 
           <pre className="plan">{pending.line}</pre>
           <div className="close-list">
             {pending.targets.map((p) => (
-              <div key={p.id}>
+              <div key={p.targetId}>
                 <span>{p.name}</span>
                 <small>
                   {p.user}@{p.host}:{p.port}
@@ -341,7 +348,7 @@ export function QuickBar({ id, active, ready, sessions, notify, draft }: Props) 
               disabled={busy}
               onClick={() =>
                 send(
-                  pending.targets.map((p) => p.id),
+                  pending.targets.map((p) => p.targetId),
                   pending.line,
                 )
               }

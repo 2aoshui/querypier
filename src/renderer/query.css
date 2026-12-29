@@ -1,8 +1,8 @@
 .toolbar.query-actions,
 .toolbar.sql-context {
   height: auto;
-  min-height: 43px;
-  padding: 5px 12px;
+  min-height: var(--query-bar-min-h);
+  padding: var(--query-bar-py) var(--toolbar-pad-x);
   gap: 4px;
   flex-wrap: wrap;
 }
@@ -11,7 +11,7 @@
   padding-bottom: 0 !important;
 }
 .toolbar.sql-context {
-  padding-bottom: 9px;
+  padding-bottom: calc(var(--query-bar-py) + 4px);
   gap: 8px;
 }
 .sql-context label {
@@ -19,7 +19,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  height: 32px;
+  height: max(var(--search-h), calc(var(--font-ui) + 14px));
   min-width: 0;
   width: clamp(119px, 25cqw, 260px);
   border-radius: 5px;
@@ -35,7 +35,7 @@
   min-width: 0;
   cursor: pointer;
   color: var(--text);
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
   height: 100%;
   text-overflow: ellipsis;
 }

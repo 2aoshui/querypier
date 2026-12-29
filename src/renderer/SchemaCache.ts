@@ -74,8 +74,12 @@ export class SchemaCache {
     const key = schemaKey(id, database)
     const entry = this.entries.get(key)
     const current = entry?.list?.find((o) => o.name === object.name)
-    if (!entry?.list || !current || JSON.stringify(current.columns) === JSON.stringify(object.columns)) return
-    entry.list = entry.list.map((o) => (o === current ? { ...o, columns: object.columns } : o))
+    if (!entry?.list || !current) return
+    const nextComment = object.comment ?? current.comment
+    if (current.comment === nextComment && JSON.stringify(current.columns) === JSON.stringify(object.columns)) return
+    entry.list = entry.list.map((o) =>
+      o === current ? { ...o, ...(nextComment ? { comment: nextComment } : {}), columns: object.columns } : o,
+    )
     this.publish(key, entry.list)
   }
 }

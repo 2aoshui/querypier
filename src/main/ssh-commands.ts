@@ -80,10 +80,13 @@ export function sendLine(
   if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length)
     throw Error('请选择有效的 SSH 会话')
   // Check every intended PTY before writing to the first one. Never start or reconnect sessions automatically.
-  const targets = ids.map((id) => {
+  const targets = ids.map((raw) => {
+    const sep = raw.indexOf('::')
+    const id = sep >= 0 ? raw.slice(0, sep) : raw
+    const termId = sep >= 0 ? raw.slice(sep + 2) : undefined
     const session = shells.get(id)
-    if (!session?.writable()) throw Error('有 SSH 终端未就绪或已断开，本次未发送')
-    return session
+    if (!session?.writable(termId)) throw Error('有 SSH 终端未就绪或已断开，本次未发送')
+    return { session, termId }
   })
-  for (const target of targets) target.write(input)
+  for (const target of targets) target.session.write(input, target.termId)
 }

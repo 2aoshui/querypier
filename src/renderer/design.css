@@ -14,10 +14,10 @@
 }
 .query-tools {
   flex: none;
-  padding: 8px 14px;
+  padding: var(--row-actions-pad);
   background: var(--panel);
   color: var(--secondary);
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
   border-bottom: 1px solid var(--border);
 }
 .rule-list {
@@ -50,7 +50,7 @@
   width: 34px;
   text-align: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-ui) - 1px));
 }
 .rule-row select:first-of-type {
   width: 27%;
@@ -92,7 +92,7 @@
   gap: 5px;
   padding: 5px 7px;
   align-items: center;
-  font-size: 12px;
+  font-size: max(11px, calc(var(--font-table) - 1px));
 }
 .schema-table .design-buttons button svg {
   color: inherit;
@@ -112,7 +112,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: auto;
-  font: 13px/1.8 var(--mono);
+  font: var(--font-editor)/var(--editor-lh) var(--mono);
   margin: 0;
   padding: 18px;
 }
