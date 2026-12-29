@@ -13,6 +13,23 @@ export interface Tunnel {
   failure(): string | undefined
 }
 
+export function inlineGateway(target: Profile, sshPassword?: string): Profile {
+  const t = target.sshTunnel
+  if (!t) throw Error('缺少自定义 SSH 隧道配置')
+  return {
+    id: target.id + '::ssh',
+    name: target.name + ' (SSH 隧道)',
+    kind: 'ssh',
+    host: t.host,
+    port: t.port,
+    user: t.user,
+    password: sshPassword !== undefined ? sshPassword : t.password,
+    keyFile: t.keyFile,
+    database: '',
+    tls: false,
+  }
+}
+
 // Each DB owns its SSH session. A process-local pipe bridges the worker and ssh2.
 // No TCP listener, address supplied by the peer, or fallback to a direct connection.
 export async function openTunnel(
@@ -20,9 +37,17 @@ export async function openTunnel(
   gateway: Profile,
   options: Omit<SshOptions, 'onData'>,
 ): Promise<Tunnel> {
+  const validExisting = !!target.sshId && gateway.id === target.sshId
+  const validInline =
+    !!target.sshTunnel &&
+    gateway.id === target.id + '::ssh' &&
+    gateway.host === target.sshTunnel.host &&
+    gateway.port === target.sshTunnel.port &&
+    gateway.user === target.sshTunnel.user &&
+    gateway.keyFile === target.sshTunnel.keyFile
   if (
     gateway.kind !== 'ssh' ||
-    gateway.id !== target.sshId ||
+    (!validExisting && !validInline) ||
     !['mysql', 'es', 'redis'].includes(target.kind)
   )
     throw Error('无效的数据库跳板')

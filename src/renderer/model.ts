@@ -88,10 +88,23 @@ export interface Tab {
   auto?: boolean
   dirty?: boolean
   detached?: boolean
+  disconnected?: string
+  reconnectSeq?: number
 }
 export type Ensure = (profile: Profile, pw?: string, sshPassword?: string) => Promise<void>
 export const gatewayFor = (p: Profile, profiles: Profile[]) =>
   profiles.find((g) => g.kind === 'ssh' && g.id === p.sshId)
+export const gatewayLabel = (p: Profile, profiles: Profile[]) =>
+  p.sshId
+    ? gatewayFor(p, profiles)?.name
+    : p.sshTunnel
+      ? `${p.sshTunnel.host}:${p.sshTunnel.port}`
+      : undefined
+export function effectiveSslMode(p: Pick<Profile, 'kind' | 'tls' | 'sslMode'>): import('../shared/types').SslMode {
+  if (p.sslMode) return p.kind !== 'mysql' && p.sslMode === 'preferred' ? 'required' : p.sslMode
+  if (p.tls) return 'verify_identity'
+  return p.kind === 'mysql' ? 'preferred' : 'disabled'
+}
 export type Objects = Record<string, DbObject[]>
 
 export function dbTarget(p: Profile) {

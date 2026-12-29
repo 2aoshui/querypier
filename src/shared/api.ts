@@ -32,10 +32,11 @@ export interface Services {
   profiles(): Promise<Profile[]>
   groups(): Promise<string[]>
   changeGroup(action: GroupChange): Promise<void>
-  save(profile: Profile, remember: boolean): Promise<Profile>
+  save(profile: Profile, remember: boolean, rememberSsh?: boolean): Promise<Profile>
   remove(id: string): Promise<void>
   chooseDb(create: boolean): Promise<string | undefined>
   chooseKey(): Promise<string | undefined>
+  chooseCert(label?: string): Promise<string | undefined>
   test(profile: Profile, sshPassword?: string): Promise<void>
   connect(id: string, password?: string, sshPassword?: string): Promise<void>
   disconnect(id: string): Promise<void>
@@ -144,6 +145,7 @@ export const calls = [
   'remove',
   'chooseDb',
   'chooseKey',
+  'chooseCert',
   'test',
   'connect',
   'disconnect',

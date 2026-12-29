@@ -2,20 +2,66 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { samples } from './demo'
-import type { Profile } from '../shared/types'
+import { sslModes } from './tls'
+import type { Kind, Profile, SshTunnel, SslMode } from '../shared/types'
 
-type Entry = { profile: Profile; secret?: string }
+type Entry = { profile: Profile; secret?: string; sshSecret?: string }
 export interface Cipher {
   encrypt(value: string): string
   decrypt(value: string): string
 }
-const identity = (p: Profile) => JSON.stringify([p.kind, p.host, p.port, p.user, p.keyFile, p.tls, p.sshId])
+const sshIdentity = (t?: SshTunnel) => JSON.stringify(t ? [t.host, t.port, t.user, t.keyFile ?? null] : null)
+const identity = (p: Profile) =>
+  JSON.stringify([
+    p.kind,
+    p.host,
+    p.port,
+    p.user,
+    p.keyFile,
+    p.tls,
+    p.sslMode ?? null,
+    p.sslCa ?? null,
+    p.sslCert ?? null,
+    p.sslKey ?? null,
+    p.allowPublicKeyRetrieval ?? null,
+    p.sshId ?? null,
+    sshIdentity(p.sshTunnel),
+  ])
+
+function cleanTunnel(kind: Kind, t?: SshTunnel): SshTunnel | undefined {
+  if (!t) return undefined
+  if (!['mysql', 'es', 'redis'].includes(kind)) throw Error('此连接不能使用 SSH 跳板')
+  const host = typeof t.host === 'string' ? t.host.trim() : ''
+  const user = typeof t.user === 'string' ? t.user.trim() : ''
+  const port = Number(t.port)
+  if (!host || /[\s\\/?#@]/.test(host)) throw Error('请填写 SSH 跳板主机名或 IP 地址')
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('请输入 1 到 65535 之间的 SSH 端口')
+  if (!user) throw Error('请填写 SSH 跳板用户名')
+  return {
+    host,
+    port,
+    user,
+    keyFile: typeof t.keyFile === 'string' && t.keyFile.trim() ? t.keyFile.trim() : undefined,
+  }
+}
+
+function cleanSslMode(kind: Kind, mode?: SslMode): SslMode | undefined {
+  if (mode === undefined || !['mysql', 'redis', 'es'].includes(kind)) return undefined
+  if (!sslModes.includes(mode)) throw Error('不支持此 SSL 模式')
+  if (kind !== 'mysql' && mode === 'preferred') return 'required'
+  return mode
+}
+
+function cleanPath(value?: string) {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
 
 function clean(p: Profile): Profile {
   const { kind, host, user, database, port, tls, name, group } = p
   if (!['mysql', 'ssh', 'redis', 'sqlite', 'es'].includes(kind)) throw Error('不支持此连接类型')
   if (p.sshId && (!['mysql', 'es', 'redis'].includes(kind) || typeof p.sshId !== 'string'))
     throw Error('此连接不能使用 SSH 跳板')
+  if (p.sshId && p.sshTunnel) throw Error('不能同时选择已有 SSH 和自定义 SSH 隧道')
   if (!name.trim()) throw Error('请填写连接名称')
   if (kind === 'sqlite') {
     if (!database.trim()) throw Error('请选择 SQLite 文件')
@@ -24,6 +70,9 @@ function clean(p: Profile): Profile {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('请输入 1 到 65535 之间的端口')
     if (['mysql', 'ssh'].includes(kind) && !user.trim()) throw Error('请填写用户名')
   }
+  const sshTunnel = cleanTunnel(kind, p.sshTunnel)
+  const sslMode = cleanSslMode(kind, p.sslMode)
+  const supportsSsl = ['mysql', 'redis', 'es'].includes(kind)
   return {
     id: p.id || randomUUID(),
     kind,
@@ -33,8 +82,16 @@ function clean(p: Profile): Profile {
     group: group?.trim() || '我的连接',
     database: database.trim(),
     user: user.trim(),
-    tls: !!tls,
+    tls: sslMode !== undefined ? sslMode !== 'disabled' : !!tls,
+    ...(sslMode !== undefined ? { sslMode } : {}),
+    ...(supportsSsl && cleanPath(p.sslCa) ? { sslCa: cleanPath(p.sslCa) } : {}),
+    ...(supportsSsl && cleanPath(p.sslCert) ? { sslCert: cleanPath(p.sslCert) } : {}),
+    ...(supportsSsl && cleanPath(p.sslKey) ? { sslKey: cleanPath(p.sslKey) } : {}),
+    ...(kind === 'mysql' && typeof p.allowPublicKeyRetrieval === 'boolean'
+      ? { allowPublicKeyRetrieval: p.allowPublicKeyRetrieval }
+      : {}),
     sshId: p.sshId || undefined,
+    ...(sshTunnel ? { sshTunnel } : {}),
     keyFile: kind === 'ssh' ? p.keyFile : undefined,
   }
 }
@@ -59,7 +116,11 @@ export class ProfileStore {
   list() {
     return [
       ...samples.filter((s) => !this.hiddenSamples.has(s.id)),
-      ...this.entries.map(({ profile, secret }) => ({ ...profile, saved: !!secret })),
+      ...this.entries.map(({ profile, secret, sshSecret }) => ({
+        ...profile,
+        saved: !!secret,
+        ...(profile.sshTunnel ? { sshTunnel: { ...profile.sshTunnel, saved: !!sshSecret } } : {}),
+      })),
     ]
   }
   get(id: string) {
@@ -94,14 +155,32 @@ export class ProfileStore {
     const old = this.previous(p)
     const profile = clean(p)
     this.validateRoute(profile)
-    if (p.password !== undefined) return { ...profile, password: p.password || undefined }
-    if (old?.secret) {
+    let resolved: Profile = profile
+    if (p.password !== undefined) {
+      resolved = { ...resolved, password: p.password || undefined }
+    } else if (old?.secret) {
       if (identity(old.profile) !== identity(profile)) throw Error('连接地址或身份已变更，请重新输入密码')
-      return { ...profile, password: this.cipher.decrypt(old.secret) }
+      resolved = { ...resolved, password: this.cipher.decrypt(old.secret) }
     }
-    return profile
+    if (resolved.sshTunnel) {
+      if (p.sshTunnel?.password !== undefined) {
+        resolved = {
+          ...resolved,
+          sshTunnel: { ...resolved.sshTunnel, password: p.sshTunnel.password || undefined },
+        }
+      } else if (old?.sshSecret) {
+        if (sshIdentity(old.profile.sshTunnel) !== sshIdentity(resolved.sshTunnel)) {
+          throw Error('SSH 跳板地址或身份已变更，请重新输入跳板密码')
+        }
+        resolved = {
+          ...resolved,
+          sshTunnel: { ...resolved.sshTunnel, password: this.cipher.decrypt(old.sshSecret) },
+        }
+      }
+    }
+    return resolved
   }
-  save(p: Profile, remember: boolean) {
+  save(p: Profile, remember: boolean, rememberSsh = remember) {
     const old = this.previous(p)
     const profile = clean(p)
     this.validateRoute(profile)
@@ -112,7 +191,20 @@ export class ProfileStore {
         : remember && p.password === undefined && old && identity(old.profile) === identity(profile)
           ? old.secret
           : undefined
-    this.replace([...this.entries.filter((e) => e.profile.id !== profile.id), { profile, secret }])
+    const sshSecret = !profile.sshTunnel
+      ? undefined
+      : rememberSsh && p.sshTunnel?.password
+        ? this.cipher.encrypt(p.sshTunnel.password)
+        : rememberSsh &&
+            p.sshTunnel?.password === undefined &&
+            old?.sshSecret &&
+            sshIdentity(old.profile.sshTunnel) === sshIdentity(profile.sshTunnel)
+          ? old.sshSecret
+          : undefined
+    this.replace([
+      ...this.entries.filter((e) => e.profile.id !== profile.id),
+      { profile, secret, ...(sshSecret ? { sshSecret } : {}) },
+    ])
     return this.get(profile.id)
   }
   remove(id: string) {

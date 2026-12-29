@@ -104,3 +104,62 @@ test('unknown IDs cannot be modified, and built-in sample connections can be rem
     true,
   )
 })
+
+test('SSL mode and custom inline SSH tunnel credentials are encrypted and isolated', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pier-store-tunnel-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const cipher = {
+    encrypt: (value: string) => 'enc:' + Buffer.from(value, 'utf8').toString('base64'),
+    decrypt: (value: string) => Buffer.from(value.replace(/^enc:/, ''), 'base64').toString('utf8'),
+  }
+  const store = new ProfileStore(dir, cipher)
+  const saved = store.save(
+    {
+      ...draft,
+      tls: false,
+      sslMode: 'preferred',
+      allowPublicKeyRetrieval: true,
+      sshTunnel: {
+        host: 'bastion.internal',
+        port: 2222,
+        user: 'jumpuser',
+        password: 'jump-secret-password',
+      },
+    },
+    true,
+    true,
+  )
+
+  assert.equal(saved.sslMode, 'preferred')
+  assert.equal(saved.allowPublicKeyRetrieval, true)
+  assert.equal(saved.saved, true)
+  assert.equal(saved.sshTunnel?.saved, true)
+  assert.equal(saved.sshTunnel?.password, undefined)
+
+  const disk = readFileSync(join(dir, 'profiles.json'), 'utf8')
+  assert(!disk.includes('jump-secret-password'))
+  assert(!disk.includes(draft.password!))
+  assert(!JSON.stringify(store.list()).includes('jump-secret-password'))
+
+  const reopened = new ProfileStore(dir, cipher)
+  const resolved = reopened.resolve(reopened.get(saved.id))
+  assert.equal(resolved.password, draft.password)
+  assert.equal(resolved.sshTunnel?.password, 'jump-secret-password')
+
+  // Changing SSH tunnel host clears saved tunnel credential so it cannot be redirected.
+  const changed = reopened.save(
+    {
+      ...saved,
+      sshTunnel: {
+        host: 'other-bastion.internal',
+        port: 2222,
+        user: 'jumpuser',
+      },
+    },
+    true,
+    true,
+  )
+  assert.equal(changed.sshTunnel?.saved, false)
+  assert.equal(reopened.resolve(reopened.get(changed.id)).sshTunnel?.password, undefined)
+})
+

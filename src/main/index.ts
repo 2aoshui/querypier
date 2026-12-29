@@ -3,7 +3,7 @@ import { join, basename, dirname, extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFile, writeFile, stat } from 'node:fs/promises'
 import { cpus, freemem, totalmem } from 'node:os'
-import { openTunnel, type Tunnel } from './tunnel'
+import { inlineGateway, openTunnel, type Tunnel } from './tunnel'
 import { ProfileStore, type Cipher } from './store'
 import { Groups, groupName } from './groups'
 import { CommandStore, sendLine } from './ssh-commands'
@@ -101,11 +101,16 @@ function setup(win: BrowserWindow) {
   const tunnels = new Map<string, Tunnel>()
   const connecting = new Set<string>()
   async function database(p: Profile, mode: 'connect' | 'test', sshPassword?: string) {
-    if (!p.sshId) return data.call<void>(mode, p)
+    const workerProfile = p.sshTunnel
+      ? { ...p, sshTunnel: { ...p.sshTunnel, password: undefined } }
+      : p
+    if (!p.sshId && !p.sshTunnel) return data.call<void>(mode, workerProfile)
     const id = p.id
     if (mode === 'connect' && (tunnels.has(id) || connecting.has(id)))
       throw Error('该数据库已经连接或正在连接')
-    const gateway = store.resolve({ ...store.get(p.sshId), password: sshPassword })
+    const gateway = p.sshId
+      ? store.resolve({ ...store.get(p.sshId), password: sshPassword })
+      : inlineGateway(p, sshPassword)
     if (mode === 'connect') connecting.add(id)
     let tunnel: Tunnel | undefined
     try {
@@ -119,7 +124,7 @@ function setup(win: BrowserWindow) {
           send({ id, closed: reason })
         },
       })
-      await data.call<void>(mode, p, tunnel.path)
+      await data.call<void>(mode, workerProfile, tunnel.path)
       if (mode === 'connect') {
         if (tunnel.failure()) {
           await data.call('disconnect', id)
@@ -194,6 +199,11 @@ function setup(win: BrowserWindow) {
   function checkPaths(p: Profile) {
     const old = store.list().find((s) => s.id === p.id)
     if (p.keyFile && old?.keyFile !== p.keyFile && !selected.has(p.keyFile)) throw Error('请重新选择私钥')
+    if (p.sshTunnel?.keyFile && old?.sshTunnel?.keyFile !== p.sshTunnel.keyFile && !selected.has(p.sshTunnel.keyFile))
+      throw Error('请重新选择 SSH 跳板私钥')
+    if (p.sslCa && old?.sslCa !== p.sslCa && !selected.has(p.sslCa)) throw Error('请重新选择 CA 证书')
+    if (p.sslCert && old?.sslCert !== p.sslCert && !selected.has(p.sslCert)) throw Error('请重新选择客户端证书')
+    if (p.sslKey && old?.sslKey !== p.sslKey && !selected.has(p.sslKey)) throw Error('请重新选择客户端私钥')
     if (p.kind === 'sqlite' && old?.database !== p.database && !selected.has(p.database))
       throw Error('请选择数据库文件')
   }
@@ -208,11 +218,12 @@ function setup(win: BrowserWindow) {
     async changeGroup(action) {
       groups.change(store.list(), action)
     },
-    async save(profile, remember) {
+    async save(profile, remember, rememberSsh) {
       checkPaths(profile)
       const saved = store.save(
         { ...profile, group: groupName(profile.group?.trim() || '我的连接') },
         remember,
+        rememberSsh,
       )
       groups.forget(saved.id)
       return saved
@@ -223,6 +234,11 @@ function setup(win: BrowserWindow) {
     },
     async chooseKey() {
       const path = await choose('选择 SSH 私钥')
+      if (path) selected.add(path)
+      return path
+    },
+    async chooseCert(label) {
+      const path = await choose(label || '选择证书文件', ['pem', 'crt', 'cer', 'key'])
       if (path) selected.add(path)
       return path
     },

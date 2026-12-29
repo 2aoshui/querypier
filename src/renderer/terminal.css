@@ -115,6 +115,23 @@
 .ssh-indicator {
   font-size: 11px;
   color: var(--green);
+  white-space: nowrap;
+}
+.ssh-indicator.disconnected {
+  color: var(--number);
+}
+.ssh-workbench .ssh-disconnected-icon {
+  color: var(--number);
+  margin: 0 4px;
+}
+.ssh-workbench .ssh-reconnect {
+  color: var(--accent);
+  background: var(--focus);
+  gap: 5px;
+}
+.ssh-workbench .ssh-reconnect:enabled:hover {
+  background: color-mix(in srgb, var(--brand) 22%, var(--focus));
+  color: var(--accent);
 }
 .ssh-workbench button.primary,
 .ssh-workbench button.primary:enabled:hover {

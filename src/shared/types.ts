@@ -1,5 +1,16 @@
 export type Kind = 'sqlite' | 'mysql' | 'redis' | 'es' | 'ssh'
 
+export type SslMode = 'disabled' | 'preferred' | 'required' | 'verify_ca' | 'verify_identity'
+
+export interface SshTunnel {
+  host: string
+  port: number
+  user: string
+  password?: string
+  keyFile?: string
+  saved?: boolean
+}
+
 export interface Profile {
   id: string
   name: string
@@ -10,8 +21,14 @@ export interface Profile {
   password?: string
   database: string
   tls: boolean
+  sslMode?: SslMode
+  sslCa?: string
+  sslCert?: string
+  sslKey?: string
+  allowPublicKeyRetrieval?: boolean
   keyFile?: string
   sshId?: string
+  sshTunnel?: SshTunnel
   group?: string
   saved?: boolean
 }

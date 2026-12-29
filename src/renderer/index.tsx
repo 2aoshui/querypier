@@ -43,6 +43,8 @@ import {
   message,
   isSql,
   gatewayFor,
+  gatewayLabel,
+  effectiveSslMode,
   type Tab,
   type Objects,
 } from './model'
@@ -102,7 +104,11 @@ function App() {
     window.addEventListener('beforeunload', protect)
     return () => window.removeEventListener('beforeunload', protect)
   }, [dirty])
-  const [dialog, open] = useState<{ p: Profile; type: 'edit' | 'login' | 'delete' | 'disconnect' }>()
+  const [dialog, open] = useState<{
+    p: Profile
+    type: 'edit' | 'login' | 'delete' | 'disconnect'
+    reconnectTabId?: string
+  }>()
   const [notice, toast] = useState<{ text: string; error?: boolean }>()
   const timer = useRef<number>(0)
   const current = tabs.find((t) => t.id === active)
@@ -252,6 +258,29 @@ function App() {
       notify(message(e), true)
     }
   }
+  async function reconnectSsh(tab: Tab): Promise<'ok' | 'prompt' | string> {
+    const latest = profiles.find((x) => x.id === tab.profile.id) ?? tab.profile
+    if (busy.includes(latest.id)) return '正在连接中'
+    if (!online.includes(latest.id) && !latest.saved) {
+      open({ type: 'login', p: latest, reconnectTabId: tab.id })
+      return 'prompt'
+    }
+    try {
+      await ensure(latest)
+      setTabs((list) =>
+        list.map((t) =>
+          t.id === tab.id
+            ? { ...t, profile: latest, disconnected: undefined, reconnectSeq: (t.reconnectSeq ?? 0) + 1 }
+            : t,
+        ),
+      )
+      return 'ok'
+    } catch (e) {
+      const msg = message(e)
+      notify(msg, true)
+      return msg
+    }
+  }
   async function connect(
     profile: Profile,
     obj?: DbObject,
@@ -270,13 +299,15 @@ function App() {
       )
     if (existing) {
       if (request) setTabs((list) => list.map((t) => (t.id === existing.id ? { ...t, request } : t)))
-      return select(existing.id)
+      select(existing.id)
+      if (existing.profile.kind === 'ssh' && existing.disconnected) void reconnectSsh(existing)
+      return
     }
     const gate = gatewayFor(profile, profiles)
     if (
       !online.includes(profile.id) &&
       profile.kind !== 'sqlite' &&
-      (!profile.saved || (gate && !gate.saved))
+      (!profile.saved || (gate && !gate.saved) || (profile.sshTunnel && !profile.sshTunnel.saved))
     )
       return open({ type: 'login', p: profile })
     try {
@@ -287,7 +318,7 @@ function App() {
       notify(message(e), true)
     }
   }
-  function clear(id: string, interrupted = false) {
+  function clear(id: string, interrupted = false, reason?: string) {
     schemas.clear(id)
     update((a) => a.filter((k) => k !== id))
     catalog((a) => {
@@ -299,6 +330,8 @@ function App() {
     setTabs((a) =>
       a.flatMap((t) => {
         if (t.profile.id !== id || t.detached) return [t]
+        if (interrupted && t.profile.kind === 'ssh')
+          return [{ ...t, disconnected: reason || 'SSH 连接已断开' }]
         if (interrupted && t.dirty) return [{ ...t, detached: true, auto: false }]
         return []
       }),
@@ -318,9 +351,19 @@ function App() {
     }
     setClosing('')
     if (t.profile.kind === 'ssh') {
+      if (!online.includes(t.profile.id)) {
+        removeTabs([t])
+        return
+      }
       const hasOther = tabs.some((o) => o.id !== t.id && !o.detached && o.profile.id === t.profile.id)
-      if (!hasOther) return open({ type: 'disconnect', p: t.profile })
-      void closeShell(t)
+      if (!hasOther) {
+        if (t.disconnected) {
+          void disconnect(t.profile.id)
+          return
+        }
+        return open({ type: 'disconnect', p: t.profile })
+      }
+      if (!t.disconnected) void closeShell(t)
       removeTabs([t])
       return
     }
@@ -368,22 +411,19 @@ function App() {
       .catch((e) => notify(message(e), true))
     return pier.onShell((e) => {
       if (e.closed) {
-        clear(e.id, true)
+        clear(e.id, true, e.closed)
         notify(e.closed, true)
       } else if (e.shellClosed && e.termId) {
-        const exited = tabsRef.current.find((t) => t.id === e.termId)
-        const hasOther = tabsRef.current.some(
-          (t) => t.id !== e.termId && !t.detached && t.profile.id === e.id,
+        const reason = e.shellClosed
+        setTabs((list) =>
+          list.map((t) =>
+            t.id === e.termId && t.profile.kind === 'ssh' && !t.detached
+              ? { ...t, disconnected: reason }
+              : t,
+          ),
         )
-        if (hasOther) {
-          if (exited) {
-            removeTabs([exited])
-            notify('终端「' + exited.name + '」已退出')
-          }
-        } else {
-          void disconnect(e.id).catch(() => clear(e.id, true))
-          notify(e.shellClosed, true)
-        }
+        const exited = tabsRef.current.find((t) => t.id === e.termId)
+        notify((exited ? '终端「' + exited.name + '」' : '终端') + reason + ' · 按 Enter 重新连接')
       }
     })
   }, [])
@@ -416,10 +456,22 @@ function App() {
     return () => document.removeEventListener('keydown', shortcuts)
   })
   async function finish(profile: Profile, go: boolean, password?: string, sshPassword?: string) {
+    const reconnectTabId = dialog?.reconnectTabId
     await reload()
     if (go) {
       await ensure(profile, password, sshPassword)
-      append(profile)
+      if (reconnectTabId) {
+        setTabs((list) =>
+          list.map((t) =>
+            t.id === reconnectTabId
+              ? { ...t, profile, disconnected: undefined, reconnectSeq: (t.reconnectSeq ?? 0) + 1 }
+              : t,
+          ),
+        )
+        select(reconnectTabId)
+      } else {
+        append(profile)
+      }
     } else notify('连接已保存')
     open(undefined)
   }
@@ -451,7 +503,7 @@ function App() {
               </button>
               <span>
                 {engines[a.kind].label}
-                {a.sshId ? ' · SSH' : ''}
+                {a.sshId || a.sshTunnel ? ' · SSH' : ''}
               </span>
               <span className="grow">{a.kind === 'sqlite' ? a.database : a.host + ':' + a.port}</span>
               {on ? (
@@ -587,7 +639,7 @@ function App() {
                   <Engine kind={t.profile.kind} />
                 )}
                 <span>
-                  {t.detached ? '离线 · ' : ''}
+                  {t.detached ? '离线 · ' : t.disconnected ? '已断开 · ' : ''}
                   {t.name}
                 </span>
                 {t.dirty && <i className="dirty" title="未保存" />}
@@ -653,7 +705,7 @@ function App() {
                     density={prefs.density}
                     defaultFontSize={prefs.fonts.terminal}
                     sessions={tabs
-                      .filter((tab) => tab.profile.kind === 'ssh' && !tab.detached)
+                      .filter((tab) => tab.profile.kind === 'ssh' && !tab.detached && !tab.disconnected)
                       .map((tab) => ({
                         targetId: tab.profile.id + '::' + tab.id,
                         name: tab.name,
@@ -663,6 +715,9 @@ function App() {
                       }))}
                     profile={t.profile}
                     active={t === current}
+                    disconnected={t.disconnected}
+                    reconnectSeq={t.reconnectSeq}
+                    onReconnect={() => reconnectSsh(t)}
                     onNewTerminal={() => void openNewTerminal(t.profile)}
                     notify={notify}
                   />
@@ -768,17 +823,19 @@ function App() {
                 </>
               ) : (
                 <>
-                  {(p.tls || p.kind === 'ssh') && <ShieldCheck />}
+                  {(effectiveSslMode(p) !== 'disabled' || p.kind === 'ssh') && <ShieldCheck />}
                   {p.host}:{p.port}
                 </>
               )}
             </span>
             {current?.detached ? (
               <span>离线草稿</span>
+            ) : current?.disconnected ? (
+              <span>已断开</span>
             ) : (
-              p.sshId && (
+              gatewayLabel(p, profiles) && (
                 <span className="route-on">
-                  <Route />经 {gatewayFor(p, profiles)?.name} 连接
+                  <Route />经 {gatewayLabel(p, profiles)} 连接
                 </span>
               )
             )}

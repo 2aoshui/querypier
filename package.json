@@ -1,7 +1,7 @@
 {
   "name": "querypier",
   "productName": "QueryPier",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "SSH, SFTP and database workbench for local desktops",
   "license": "MIT",
   "private": true,
@@ -34,11 +34,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "assets/app.ico",
@@ -53,11 +57,17 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64", "x64"]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["arm64", "x64"]
+          "arch": [
+            "arm64",
+            "x64"
+          ]
         }
       ],
       "artifactName": "${productName}_${version}_mac_${arch}.${ext}"
@@ -76,7 +86,11 @@
       "installerSidebar": "build/installerSidebar.bmp",
       "uninstallerSidebar": "build/uninstallerSidebar.bmp",
       "include": "build/installer.nsh",
-      "installerLanguages": ["en_US", "zh_CN", "zh_TW"],
+      "installerLanguages": [
+        "en_US",
+        "zh_CN",
+        "zh_TW"
+      ],
       "artifactName": "${productName}_${version}_${arch}-setup.${ext}"
     }
   },

@@ -9,6 +9,7 @@ import {
   type RowDataPacket,
 } from 'mysql2'
 import type { Cell, Grid, Profile } from '../shared/types'
+import type { MysqlSslOptions } from './tls'
 import { randomUUID } from 'node:crypto'
 
 export const MAX_ROWS = 10_000
@@ -208,7 +209,19 @@ export class MySQL {
   private readonly connection: Connection
   private failure?: Error
 
-  constructor(profile: Profile, pipe?: string) {
+  constructor(
+    profile: Profile,
+    pipe?: string,
+    tlsOptions?: {
+      ssl?: MysqlSslOptions
+      allowPublicKeyRetrieval?: boolean
+    },
+  ) {
+    const ssl = tlsOptions
+      ? tlsOptions.ssl
+      : profile.tls
+        ? { rejectUnauthorized: true, verifyIdentity: true }
+        : undefined
     this.connection = createConnection({
       host: profile.host,
       stream: pipe ? connectPipe({ path: pipe }) : undefined,
@@ -216,7 +229,8 @@ export class MySQL {
       user: profile.user,
       password: profile.password,
       database: profile.database || undefined,
-      ssl: profile.tls ? { rejectUnauthorized: true, verifyIdentity: true } : undefined,
+      ssl,
+      allowPublicKeyRetrieval: tlsOptions?.allowPublicKeyRetrieval,
       dateStrings: true,
       supportBigNumbers: true,
       bigNumberStrings: true,

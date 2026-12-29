@@ -155,7 +155,12 @@ export function Workbench({
     const next = profiles.find((x) => x.id === id)
     if (!next) return
     const jump = gatewayFor(next, profiles)
-    if (!online.includes(id) && next.kind !== 'sqlite' && (!next.saved || (jump && !jump.saved))) ask(next)
+    if (
+      !online.includes(id) &&
+      next.kind !== 'sqlite' &&
+      (!next.saved || (jump && !jump.saved) || (next.sshTunnel && !next.sshTunnel.saved))
+    )
+      ask(next)
     else void changeTarget(next).catch((e) => notify(message(e), true))
   }
   function snippet(sql: string) {

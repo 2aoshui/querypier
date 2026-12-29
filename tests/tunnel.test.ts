@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { fixture } from './ssh-fixture'
 import { keyFixture } from './redis-fixture'
-import { openTunnel } from '../src/main/tunnel'
+import { inlineGateway, openTunnel } from '../src/main/tunnel'
 import { openNoSql } from '../src/main/nosql'
 
 test('SSH 数据库隧道 · 保留内网 Host 并通过已验证跳板，多次请求后释放管道', async (t) => {
@@ -108,3 +108,51 @@ test('Redis 经 SSH · 禁止覆盖已有键，保留和清除 TTL，拦截快�
   await write({ name, expected: await read(name), remove: true })
   assert(!values.has(name))
 })
+
+test('自定义内联 SSH 隧道 · 独立跳板配置转发成功且校验网关一致性', async (t) => {
+  const { profile, options, databases, forwards } = await fixture(t)
+  const server = createServer((req, res) => {
+    assert.equal(req.headers.host, 'db.invalid:9200')
+    res.end(req.url === '/' ? '{"cluster_name":"inline"}' : '[{"index":"logs"}]')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+  })
+  const address = server.address()
+  assert(address && typeof address === 'object')
+  databases.set(9200, address.port)
+
+  const target = {
+    ...profile,
+    kind: 'es' as const,
+    host: 'db.invalid',
+    port: 9200,
+    sshId: undefined,
+    sshTunnel: {
+      host: profile.host,
+      port: profile.port,
+      user: profile.user,
+      password: profile.password,
+    },
+    id: 'es-inline',
+    user: '',
+    password: undefined,
+  }
+  const gateway = inlineGateway(target)
+  const link = await openTunnel(target, gateway, options)
+  t.after(() => link.close())
+  const db = await openNoSql(target, link.path)
+  t.after(() => db.close())
+  assert.deepEqual(await db.objects(), [{ name: 'logs', type: 'index' }])
+  assert.deepEqual(forwards, ['db.invalid:9200', 'db.invalid:9200'])
+
+  // Mismatched gateway host or ID must be rejected.
+  await assert.rejects(
+    openTunnel(target, { ...gateway, host: 'spoofed.invalid' }, options),
+    /跳板/,
+  )
+  await assert.rejects(openTunnel(target, { ...gateway, id: 'wrong-id' }, options), /跳板/)
+})
+

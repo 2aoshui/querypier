@@ -1,9 +1,10 @@
-import { isIPv6, isIP } from 'node:net'
+import { isIPv6 } from 'node:net'
 import { request as http, type IncomingMessage } from 'node:http'
 import { request as https } from 'node:https'
 import type { Profile, Grid } from '../shared/types'
 import type { NoSqlSession } from './nosql'
 import { cell, recordGrid, MAX_OBJECTS, MAX_ROWS } from './nosqlGrid'
+import { buildNodeTls, loadSslMaterials, resolveSslMode } from './tls'
 
 type JsonObject = Record<string, unknown>
 const isObject = (item: unknown): item is JsonObject =>
@@ -59,7 +60,11 @@ function resultGrid(result: unknown): Grid {
 
 export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSession> {
   const host = isIPv6(profile.host) ? `[${profile.host}]` : profile.host
-  const base = new URL(`${profile.tls ? 'https' : 'http'}://${host}:${profile.port}/`)
+  const mode = resolveSslMode(profile)
+  const tlsConfig =
+    mode === 'disabled' ? undefined : buildNodeTls(mode, profile.host, await loadSslMaterials(profile))
+  const useTls = !!tlsConfig
+  const base = new URL(`${useTls ? 'https' : 'http'}://${host}:${profile.port}/`)
   const stop = new AbortController()
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (profile.user || profile.password) {
@@ -79,7 +84,7 @@ export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSess
     try {
       // Keep the original host, HTTP Host header and TLS name even over an SSH pipe.
       const response = await new Promise<IncomingMessage>((resolve, reject) => {
-        const send = profile.tls ? https : http
+        const send = useTls ? https : http
         const req = send(
           url,
           {
@@ -87,7 +92,7 @@ export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSess
             signal,
             agent: false,
             socketPath: pipe,
-            servername: isIP(profile.host) ? undefined : profile.host,
+            ...(tlsConfig ?? {}),
             headers: body
               ? { ...headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }
               : headers,

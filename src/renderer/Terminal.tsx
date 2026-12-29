@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { Eraser, LockKeyhole, Minus, Plus, GripHorizontal, SquareTerminal } from 'lucide-react'
+import { Eraser, LockKeyhole, Minus, Plus, GripHorizontal, RefreshCw, SquareTerminal } from 'lucide-react'
 import type { Profile } from '../shared/types'
 import { QuickBar, type DraftHandle, type SessionTarget } from './QuickBar'
 import { followShell } from './shell-path'
@@ -17,6 +17,9 @@ interface Props {
   defaultFontSize: number
   sessions: SessionTarget[]
   active: boolean
+  disconnected?: string
+  reconnectSeq?: number
+  onReconnect: () => Promise<'ok' | 'prompt' | string>
   onNewTerminal: () => void
   notify: (message: string, error?: boolean) => void
 }
@@ -37,6 +40,9 @@ export function Terminal({
   profile,
   sessions,
   active,
+  disconnected,
+  reconnectSeq = 0,
+  onReconnect,
   onNewTerminal,
   notify,
 }: Props) {
@@ -44,6 +50,14 @@ export function Terminal({
   const element = useRef<HTMLDivElement>(null)
   const terminal = useRef<XTerm | null>(null)
   const fitter = useRef<FitAddon | null>(null)
+  const startedRef = useRef(false)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const disconnectedRef = useRef(disconnected)
+  disconnectedRef.current = disconnected
+  const reconnectingRef = useRef(false)
+  const banneredDisconnectRef = useRef<string | undefined>(undefined)
+  const triggerReconnectRef = useRef<() => Promise<void>>(async () => {})
   const [dimensions, setDimensions] = useState('')
   const [fontSize, setFontSize] = useState(defaultFontSize)
   const [failure, setFailure] = useState('')
@@ -51,13 +65,42 @@ export function Terminal({
   const [cwd, setCwd] = useState('')
   const [filesVisible, setFilesVisible] = useState(true)
   const [ready, enable] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
   const [height, resize] = useState(37)
   const draft = useRef<DraftHandle>(null)
+
+  const triggerReconnect = async () => {
+    if (!disconnectedRef.current || reconnectingRef.current) return
+    reconnectingRef.current = true
+    setReconnecting(true)
+    setFailure('')
+    terminal.current?.write(
+      `\x1b[90m正在重新连接 ${profile.user}@${profile.host}:${profile.port}…\x1b[0m\r\n`,
+    )
+    try {
+      const result = await onReconnect()
+      if (result === 'prompt') {
+        reconnectingRef.current = false
+        setReconnecting(false)
+        terminal.current?.write('\x1b[90m请在弹窗中输入凭据后继续连接…\x1b[0m\r\n')
+      } else if (result !== 'ok') {
+        reconnectingRef.current = false
+        setReconnecting(false)
+        terminal.current?.write(`\x1b[31m重连失败 · ${result} — 按 Enter 键重试\x1b[0m\r\n`)
+      }
+    } catch (error) {
+      reconnectingRef.current = false
+      setReconnecting(false)
+      terminal.current?.write(`\x1b[31m重连失败 · ${reason(error)} — 按 Enter 键重试\x1b[0m\r\n`)
+    }
+  }
+  triggerReconnectRef.current = triggerReconnect
 
   useEffect(() => {
     setFontSize(defaultFontSize)
   }, [defaultFontSize])
 
+  // Keep a single xterm instance per tab so scrollback survives disconnects and reconnects.
   useEffect(() => {
     const host = element.current!
     const term = new XTerm({
@@ -86,9 +129,9 @@ export function Terminal({
     fitter.current = fit
     term.open(host)
     terminal.current = term
+    startedRef.current = false
+    banneredDisconnectRef.current = undefined
     const stopFollowing = followShell(term, setCwd)
-    let disposed = false
-    let started = false
 
     // Let Chromium dispatch native clipboard events to xterm. Ctrl+C without selection sends SIGINT.
     term.attachCustomKeyEventHandler((event) => {
@@ -102,38 +145,25 @@ export function Terminal({
       }
     })
     term.onData((text) => {
-      if (started) window.pier.write(id, text, tabId)
+      if (disconnectedRef.current) {
+        if ((text === '\r' || text === '\n') && !reconnectingRef.current) {
+          void triggerReconnectRef.current()
+        }
+        return
+      }
+      if (startedRef.current) window.pier.write(id, text, tabId)
     })
     term.onResize(({ cols, rows }) => {
       setDimensions(cols + ' × ' + rows)
-      if (started) window.pier.resize(id, cols, rows, tabId)
+      if (startedRef.current && !disconnectedRef.current) window.pier.resize(id, cols, rows, tabId)
     })
     const refit = () => {
       if (host.clientWidth && host.clientHeight) fit.fit()
     }
     const observer = new ResizeObserver(refit)
     observer.observe(host)
-    const frame = requestAnimationFrame(() => {
-      refit()
-      const { cols, rows } = term
-      setDimensions(cols + ' × ' + rows)
-      window.pier
-        .start(id, cols, rows, tabId)
-        .then(() => {
-          if (disposed) return
-          started = true
-          enable(true)
-          if (term.cols !== cols || term.rows !== rows) {
-            window.pier.resize(id, term.cols, term.rows, tabId)
-          }
-        })
-        .catch((error) => {
-          if (!disposed) setFailure(reason(error))
-        })
-    })
     return () => {
-      disposed = true
-      cancelAnimationFrame(frame)
+      startedRef.current = false
       observer.disconnect()
       unsubscribe()
       terminal.current = null
@@ -141,7 +171,59 @@ export function Terminal({
       stopFollowing()
       term.dispose()
     }
-  }, [id, tabId, retry])
+  }, [id, tabId])
+
+  // Start (or restart) the remote PTY shell while keeping the existing xterm buffer intact.
+  useEffect(() => {
+    const term = terminal.current
+    const host = element.current
+    const fit = fitter.current
+    if (!term || !host || !fit) return
+    if (disconnected) {
+      startedRef.current = false
+      reconnectingRef.current = false
+      setReconnecting(false)
+      enable(false)
+      if (banneredDisconnectRef.current !== disconnected) {
+        banneredDisconnectRef.current = disconnected
+        term.write(`\r\n\x1b[33m[SSH 已断开 · ${disconnected} — 按 Enter 键重新连接]\x1b[0m\r\n`)
+      }
+      return
+    }
+    banneredDisconnectRef.current = undefined
+    let cancelled = false
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return
+      if (host.clientWidth && host.clientHeight) fit.fit()
+      const { cols, rows } = term
+      setDimensions(cols + ' × ' + rows)
+      if (reconnectSeq > 0) term.write('\x1b[32m[已重新连接]\x1b[0m\r\n')
+      window.pier
+        .start(id, cols, rows, tabId)
+        .then(() => {
+          if (cancelled) return
+          startedRef.current = true
+          reconnectingRef.current = false
+          setReconnecting(false)
+          enable(true)
+          if (term.cols !== cols || term.rows !== rows) {
+            window.pier.resize(id, term.cols, term.rows, tabId)
+          }
+          if (activeRef.current) term.focus()
+        })
+        .catch((error) => {
+          if (cancelled) return
+          reconnectingRef.current = false
+          setReconnecting(false)
+          setFailure(reason(error))
+        })
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [id, tabId, retry, reconnectSeq, disconnected])
+
   useEffect(() => {
     if (!terminal.current || !element.current) return
     const colors = getComputedStyle(element.current)
@@ -159,7 +241,7 @@ export function Terminal({
       yellow: color('number'),
       magenta: color('keyword'),
     }
-  }, [appearance, retry, id, tabId])
+  }, [appearance, id, tabId])
 
   useEffect(() => {
     const term = terminal.current
@@ -169,20 +251,22 @@ export function Terminal({
     term.options.lineHeight = terminalLineHeight(density)
     // Font and density changes update cell dimensions without necessarily resizing the enclosing panel.
     if (active && host?.clientWidth && host.clientHeight) fitter.current?.fit()
-  }, [active, fontSize, density, retry, id, tabId])
+  }, [active, fontSize, density, id, tabId])
 
   useEffect(() => {
     if (active) terminal.current?.focus()
-  }, [active, retry, id, tabId])
+  }, [active, id, tabId])
 
   return (
     <div className="ssh-workbench">
       <div className="ssh-toolbar">
-        <LockKeyhole size={14} className="ssh-connected" />
+        <LockKeyhole size={14} className={disconnected ? 'ssh-disconnected-icon' : 'ssh-connected'} />
         <span className="ssh-address">
           {profile.user}@{profile.host}:{profile.port}
         </span>
-        <span className="ssh-indicator">{ready ? '已连接' : '连接中'}</span>
+        <span className={'ssh-indicator' + (disconnected ? ' disconnected' : '')}>
+          {reconnecting ? '重连中…' : disconnected ? '已断开 · 按 Enter 重连' : ready ? '已连接' : '连接中'}
+        </span>
         <span className="ssh-divider" />
         <span className="ssh-dimensions">{dimensions}</span>
         <button title="缩小字号" disabled={fontSize <= 10} onClick={() => setFontSize(fontSize - 1)}>
@@ -195,10 +279,22 @@ export function Terminal({
           <Plus size={14} />
         </button>
         <span className="ssh-divider" />
-        <button title="在同一服务器上新开一个独立终端窗口" onClick={onNewTerminal}>
-          <SquareTerminal size={14} />
-          新开终端
-        </button>
+        {disconnected ? (
+          <button
+            className="ssh-reconnect"
+            disabled={reconnecting}
+            title="重新连接 SSH（也可在终端中直接按 Enter）"
+            onClick={() => void triggerReconnect()}
+          >
+            <RefreshCw size={14} />
+            {reconnecting ? '重连中…' : '重新连接'}
+          </button>
+        ) : (
+          <button title="在同一服务器上新开一个独立终端窗口" onClick={onNewTerminal}>
+            <SquareTerminal size={14} />
+            新开终端
+          </button>
+        )}
         <button
           title="清除滚动记录"
           onClick={() => {
@@ -228,7 +324,7 @@ export function Terminal({
       </div>
       <QuickBar
         targetId={id + '::' + tabId}
-        ready={ready}
+        ready={ready && !disconnected}
         active={active}
         sessions={sessions}
         notify={notify}
@@ -253,7 +349,7 @@ export function Terminal({
       <RemoteFiles
         cwd={cwd}
         active={active}
-        key={id}
+        key={id + ':' + reconnectSeq}
         id={id}
         notify={notify}
         open={filesVisible}

@@ -7,6 +7,7 @@ import { browseTable, writeTableRow } from './table'
 import type { Cell, DbObject, Grid, Profile, SyncPlan, Browse, TablePage, WriteRow } from '../shared/types'
 import { checkWritable, insertSql, isGenerated, MAX_ROWS, MySQL, SQLite, type Driver } from './sqlDriver'
 import { makePlan, syncBatch } from './sqlSync'
+import { buildMysqlSsl, loadSslMaterials, resolveSslMode } from './tls'
 
 export interface SqlSession {
   tree(database?: string): Promise<DbObject[]>
@@ -161,14 +162,39 @@ class Session implements SqlSession {
 export async function openSql(profile: Profile, sqlitePath: string, pipe?: string): Promise<SqlSession> {
   if (profile.kind === 'sqlite') return new Session(new SQLite(sqlitePath))
   if (profile.kind !== 'mysql') throw new Error('请选择 MySQL 或 SQLite 连接')
-  const db = new MySQL(profile, pipe)
+  const mode = resolveSslMode(profile)
+  const materials = mode === 'disabled' ? {} : await loadSslMaterials(profile)
+  const allowPublicKeyRetrieval =
+    profile.allowPublicKeyRetrieval ?? (mode === 'preferred' || mode === 'disabled')
+
+  async function tryConnect(ssl?: ReturnType<typeof buildMysqlSsl>) {
+    const db = new MySQL(profile, pipe, { ssl, allowPublicKeyRetrieval })
+    try {
+      await db.connect()
+      return new Session(db)
+    } catch (error) {
+      await db.close()
+      throw error
+    }
+  }
+
   try {
-    await db.connect()
-    return new Session(db)
+    return await tryConnect(buildMysqlSsl(mode, materials))
   } catch (error) {
-    await db.close()
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    // In Navicat-style "preferred" mode, fall back to plaintext only when the server does not support SSL.
+    if (mode === 'preferred' && code === 'HANDSHAKE_NO_SSL_SUPPORT') {
+      try {
+        return await tryConnect(undefined)
+      } catch (fallbackError) {
+        if (fallbackError instanceof Error && /allowPublicKeyRetrieval/.test(fallbackError.message)) {
+          throw new Error('MySQL 8 认证需要 SSL 加密或开启「允许公钥检索」（可在连接设置 → SSL 中调整）')
+        }
+        throw fallbackError
+      }
+    }
     if (error instanceof Error && /allowPublicKeyRetrieval/.test(error.message)) {
-      throw new Error('MySQL 认证需要可信连接。请启用 TLS，并使用与服务器证书匹配的主机名')
+      throw new Error('MySQL 8 认证需要 SSL 加密或开启「允许公钥检索」（可在连接设置 → SSL 中调整）')
     }
     throw error
   }

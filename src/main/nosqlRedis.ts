@@ -1,9 +1,9 @@
-import { isIP } from 'node:net'
 import { createClient, RESP_TYPES } from 'redis'
 import type { Profile, Grid, Cell } from '../shared/types'
 import type { NoSqlSession } from './nosql'
 import { redisTools } from './redisTools'
 import { cell, MAX_OBJECTS, MAX_ROWS } from './nosqlGrid'
+import { buildNodeTls, loadSslMaterials, resolveSslMode } from './tls'
 
 // These commands take ownership of the socket or change the session identity.
 const sessionCommands = new Set([
@@ -97,14 +97,14 @@ export async function openRedis(profile: Profile, pipe?: string): Promise<NoSqlS
   if (!/^\d+$/.test(database) || !Number.isSafeInteger(Number(database))) {
     throw new Error('Redis 数据库编号必须是非负整数')
   }
-  const { host, port, tls } = profile
+  const { host, port } = profile
+  const mode = resolveSslMode(profile)
+  const tlsConfig = mode === 'disabled' ? undefined : buildNodeTls(mode, host, await loadSslMaterials(profile))
   const settings = { connectTimeout: 8_000, reconnectStrategy: false as const }
   const socket = pipe ? { path: pipe, ...settings } : { host, port, ...settings }
   const client = createClient({
     RESP: 2,
-    socket: tls
-      ? { ...socket, host, tls: true, rejectUnauthorized: true, servername: isIP(host) ? undefined : host }
-      : { ...socket, tls: false },
+    socket: tlsConfig ? { ...socket, host, tls: true, ...tlsConfig } : { ...socket, tls: false },
     database: Number(database),
     username: profile.user || undefined,
     password: profile.password || undefined,

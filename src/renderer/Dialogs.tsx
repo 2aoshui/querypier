@@ -18,9 +18,9 @@ import {
   Route,
   ShieldCheck,
 } from 'lucide-react'
-import type { DbObject, Kind, Profile, SyncPlan } from '../shared/types'
+import type { DbObject, Kind, Profile, SslMode, SyncPlan } from '../shared/types'
 import type { ImportData, SyncMode } from '../shared/api'
-import { dbTarget, engines, message, type Notify, type Ensure, gatewayFor } from './model'
+import { dbTarget, effectiveSslMode, engines, message, type Notify, type Ensure, gatewayFor } from './model'
 
 export function Engine({ kind, size = 16 }: { kind: Kind; size?: number }) {
   const Icon = { mysql: Database, ssh: Server, redis: Layers, es: Search, sqlite: Database }[kind]
@@ -115,8 +115,76 @@ export function blank(kind: Kind): Profile {
     host: kind === 'sqlite' ? '' : '127.0.0.1',
     database: kind === 'redis' ? '0' : '',
     group: '我的连接',
-    tls: kind === 'es',
+    tls: kind === 'es' || kind === 'mysql',
+    ...(kind === 'mysql' ? { sslMode: 'preferred' as SslMode, allowPublicKeyRetrieval: true } : {}),
+    ...(kind === 'es' ? { sslMode: 'verify_identity' as SslMode } : {}),
+    ...(kind === 'redis' ? { sslMode: 'disabled' as SslMode } : {}),
   }
+}
+
+const sslOptions: { mode: SslMode; label: string; short: string; desc: string; mysqlOnly?: boolean }[] = [
+  {
+    mode: 'preferred',
+    label: '优先加密 · Preferred（推荐）',
+    short: '优先',
+    desc: '像 Navicat 一样优先使用 TLS 加密（允许本地/内网自签名证书），若服务端未启用 SSL 则自动回退明文。',
+    mysqlOnly: true,
+  },
+  {
+    mode: 'disabled',
+    label: '禁用 · Disabled',
+    short: '禁用',
+    desc: '不使用 TLS 加密，直接明文通信（仅建议本机或经 SSH 隧道的内网连接使用）。',
+  },
+  {
+    mode: 'required',
+    label: '必须加密 · Required',
+    short: '必须',
+    desc: '强制建立 TLS 加密连接，允许自签名证书，不校验 CA 签发链与主机名。',
+  },
+  {
+    mode: 'verify_ca',
+    label: '验证 CA · Verify CA',
+    short: '验证 CA',
+    desc: '强制加密并校验服务器证书是否由系统或下方指定的 CA 证书签发。',
+  },
+  {
+    mode: 'verify_identity',
+    label: '验证身份 · Verify Identity',
+    short: '严格',
+    desc: '最严格模式：校验 CA 证书链，且证书域名/IP 必须与连接主机名完全匹配。',
+  },
+]
+
+function CertField({
+  label,
+  value,
+  placeholder,
+  onPick,
+  onClear,
+}: {
+  label: string
+  value?: string
+  placeholder: string
+  onPick: () => void
+  onClear: () => void
+}) {
+  return (
+    <label>
+      {label}
+      <div className="field">
+        <input value={value?.split(/[\\/]/).pop() || ''} title={value || ''} placeholder={placeholder} readOnly />
+        {value && (
+          <button type="button" title="清除" onClick={onClear}>
+            <X />
+          </button>
+        )}
+        <button type="button" title={'选择' + label} onClick={onPick}>
+          <FolderOpen />
+        </button>
+      </div>
+    </label>
+  )
 }
 
 export function Connection({
@@ -136,6 +204,8 @@ export function Connection({
 }) {
   const [p, set] = useState(initial)
   const [remember, rememberSet] = useState(!!initial.saved)
+  const [rememberSsh, rememberSshSet] = useState(!!initial.sshTunnel?.saved)
+  const [section, setSection] = useState<'general' | 'ssl' | 'ssh'>('general')
   const [busy, wait] = useState(false)
   const [status, report] = useState({ text: '', error: false })
   const [sshPassword, setSshPassword] = useState<string>()
@@ -143,8 +213,29 @@ export function Connection({
   const gateway = gatewayFor(p, profiles)
   const key = p.kind === 'ssh' && !!p.keyFile
   const local = p.kind === 'sqlite'
+  const hasTabs = !login && !local && p.kind !== 'ssh'
+  const sslMode = effectiveSslMode(p)
+  const sslChoices = sslOptions.filter((o) => !o.mysqlOnly || p.kind === 'mysql')
+  const activeSsl = sslChoices.find((o) => o.mode === sslMode) ?? sslChoices[0]
+  const tunnelMode: 'none' | 'existing' | 'custom' = p.sshTunnel ? 'custom' : p.sshId ? 'existing' : 'none'
+  const allowPubKey = p.allowPublicKeyRetrieval ?? (sslMode === 'preferred' || sslMode === 'disabled')
+
   function edit(fields: Partial<Profile>) {
-    set({ ...p, ...fields })
+    set((old) => ({ ...old, ...fields }))
+    report({ text: '', error: false })
+  }
+  function editTunnel(fields: Partial<NonNullable<Profile['sshTunnel']>>) {
+    set((old) => ({
+      ...old,
+      sshId: undefined,
+      sshTunnel: {
+        host: old.sshTunnel?.host ?? '',
+        port: old.sshTunnel?.port ?? 22,
+        user: old.sshTunnel?.user ?? '',
+        ...old.sshTunnel,
+        ...fields,
+      },
+    }))
     report({ text: '', error: false })
   }
   async function attempt(action: () => Promise<void>) {
@@ -161,18 +252,19 @@ export function Connection({
   function submit(test: boolean, connect: boolean) {
     void attempt(async () => {
       if (login) return finish(initial, true, p.password, sshPassword)
-      const value = {
+      const value: Profile = {
         ...p,
         name:
           p.name.trim() || engines[p.kind].label + ' · ' + (local ? p.database.split(/[\\/]/).pop() : p.host),
       }
+      const tunnelSecret = value.sshTunnel ? value.sshTunnel.password : sshPassword
       if (test) {
-        await window.pier.test(value, sshPassword)
+        await window.pier.test(value, tunnelSecret)
         report({ text: '测试成功，可以连接', error: false })
       } else {
-        const profile = await window.pier.save(value, remember)
+        const profile = await window.pier.save(value, remember, rememberSsh)
         set(profile)
-        await finish(profile, connect, value.password, sshPassword)
+        await finish(profile, connect, value.password, tunnelSecret)
       }
     })
   }
@@ -180,6 +272,11 @@ export function Connection({
     attempt(async () => {
       const path = await window.pier.chooseDb(create)
       if (path) edit({ database: path })
+    })
+  const chooseCert = (field: 'sslCa' | 'sslCert' | 'sslKey', label: string) =>
+    attempt(async () => {
+      const path = await window.pier.chooseCert('选择' + label)
+      if (path) edit({ [field]: path })
     })
   return (
     <Modal
@@ -204,6 +301,8 @@ export function Connection({
                   key={kind}
                   onClick={() => {
                     setSshPassword(undefined)
+                    rememberSshSet(false)
+                    setSection('general')
                     set({ ...blank(kind), group: p.group })
                     report({ text: '', error: false })
                   }}
@@ -214,6 +313,43 @@ export function Connection({
               ))}
             </div>
           )}
+          {hasTabs && (
+            <div className="conn-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={section === 'general'}
+                className={section === 'general' ? 'chosen' : ''}
+                onClick={() => setSection('general')}
+              >
+                常规
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={section === 'ssl'}
+                className={section === 'ssl' ? 'chosen' : ''}
+                onClick={() => setSection('ssl')}
+              >
+                <ShieldCheck size={14} />
+                SSL / TLS
+                <span className="conn-tab-badge">{activeSsl.short}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={section === 'ssh'}
+                className={section === 'ssh' ? 'chosen' : ''}
+                onClick={() => setSection('ssh')}
+              >
+                <Route size={14} />
+                SSH 隧道
+                {tunnelMode !== 'none' && (
+                  <span className="conn-tab-badge">{tunnelMode === 'custom' ? '自定义' : '已有'}</span>
+                )}
+              </button>
+            </div>
+          )}
           {login ? (
             <p className="sync-endpoint">
               <Engine kind={p.kind} />
@@ -221,122 +357,124 @@ export function Connection({
               {p.host}:{p.port}
             </p>
           ) : (
-            <>
-              <div className="two">
-                <label>
-                  连接名称
-                  <input
-                    value={p.name}
-                    placeholder="自动命名"
-                    onChange={(e) => edit({ name: e.target.value })}
-                  />
-                </label>
-                <label>
-                  分组
-                  <datalist id="profile-groups">
-                    {groupPaths.map((g) => (
-                      <option key={g} value={g} />
-                    ))}
-                  </datalist>
-                  <input
-                    list="profile-groups"
-                    value={p.group || ''}
-                    placeholder="我的连接"
-                    onChange={(e) => edit({ group: e.target.value })}
-                  />
-                </label>
-              </div>
-              {local ? (
-                <label>
-                  数据库文件
-                  <div className="field">
-                    <HardDrive />
-                    <input readOnly placeholder="选择 .db 或 .sqlite 文件" value={p.database} />
-                    <button type="button" onClick={() => chooseDb(false)}>
-                      <FolderOpen />
-                      打开
-                    </button>
-                    <button type="button" onClick={() => chooseDb(true)}>
-                      新建
-                    </button>
-                  </div>
-                </label>
-              ) : (
-                <>
-                  <div className="two address">
-                    <label>
-                      主机
-                      <input
-                        value={p.host}
-                        onChange={(e) => edit({ host: e.target.value })}
-                        placeholder="IP 地址或域名"
-                      />
-                    </label>
-                    <label>
-                      端口
-                      <input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={p.port || ''}
-                        onChange={(e) => edit({ port: Number(e.target.value) })}
-                      />
-                    </label>
-                  </div>
-                  <div className="two">
-                    <label>
-                      用户名
-                      <input
-                        autoComplete="off"
-                        value={p.user}
-                        onChange={(e) => edit({ user: e.target.value })}
-                        placeholder={['ssh', 'mysql'].includes(p.kind) ? '必填' : '可留空'}
-                      />
-                    </label>
-                    {p.kind === 'ssh' ? (
+            (!hasTabs || section === 'general') && (
+              <>
+                <div className="two">
+                  <label>
+                    连接名称
+                    <input
+                      value={p.name}
+                      placeholder="自动命名"
+                      onChange={(e) => edit({ name: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    分组
+                    <datalist id="profile-groups">
+                      {groupPaths.map((g) => (
+                        <option key={g} value={g} />
+                      ))}
+                    </datalist>
+                    <input
+                      list="profile-groups"
+                      value={p.group || ''}
+                      placeholder="我的连接"
+                      onChange={(e) => edit({ group: e.target.value })}
+                    />
+                  </label>
+                </div>
+                {local ? (
+                  <label>
+                    数据库文件
+                    <div className="field">
+                      <HardDrive />
+                      <input readOnly placeholder="选择 .db 或 .sqlite 文件" value={p.database} />
+                      <button type="button" onClick={() => chooseDb(false)}>
+                        <FolderOpen />
+                        打开
+                      </button>
+                      <button type="button" onClick={() => chooseDb(true)}>
+                        新建
+                      </button>
+                    </div>
+                  </label>
+                ) : (
+                  <>
+                    <div className="two address">
                       <label>
-                        私钥文件（可选）
-                        <div className="field">
-                          <input
-                            value={p.keyFile?.split(/[\\/]/).pop() || ''}
-                            placeholder="默认密码登录"
-                            readOnly
-                          />
-                          {p.keyFile && (
-                            <button type="button" onClick={() => edit({ keyFile: undefined, password: '' })}>
-                              <X />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            title="选择私钥"
-                            onClick={() =>
-                              attempt(async () => {
-                                const keyFile = await window.pier.chooseKey()
-                                if (keyFile) edit({ keyFile, password: '' })
-                              })
-                            }
-                          >
-                            <FileKey />
-                          </button>
-                        </div>
-                      </label>
-                    ) : (
-                      <label>
-                        {{ mysql: '默认数据库', redis: '逻辑库编号', es: '索引筛选', sqlite: '' }[p.kind]}
+                        主机
                         <input
-                          value={p.database}
-                          placeholder={p.kind === 'es' ? '如 logs-*，默认全部' : '可留空'}
-                          onChange={(e) => edit({ database: e.target.value })}
+                          value={p.host}
+                          onChange={(e) => edit({ host: e.target.value })}
+                          placeholder="IP 地址或域名"
                         />
                       </label>
-                    )}
-                  </div>
-                </>
-              )}
-            </>
+                      <label>
+                        端口
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={p.port || ''}
+                          onChange={(e) => edit({ port: Number(e.target.value) })}
+                        />
+                      </label>
+                    </div>
+                    <div className="two">
+                      <label>
+                        用户名
+                        <input
+                          autoComplete="off"
+                          value={p.user}
+                          onChange={(e) => edit({ user: e.target.value })}
+                          placeholder={['ssh', 'mysql'].includes(p.kind) ? '必填' : '可留空'}
+                        />
+                      </label>
+                      {p.kind === 'ssh' ? (
+                        <label>
+                          私钥文件（可选）
+                          <div className="field">
+                            <input
+                              value={p.keyFile?.split(/[\\/]/).pop() || ''}
+                              placeholder="默认密码登录"
+                              readOnly
+                            />
+                            {p.keyFile && (
+                              <button type="button" onClick={() => edit({ keyFile: undefined, password: '' })}>
+                                <X />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="选择私钥"
+                              onClick={() =>
+                                attempt(async () => {
+                                  const keyFile = await window.pier.chooseKey()
+                                  if (keyFile) edit({ keyFile, password: '' })
+                                })
+                              }
+                            >
+                              <FileKey />
+                            </button>
+                          </div>
+                        </label>
+                      ) : (
+                        <label>
+                          {{ mysql: '默认数据库', redis: '逻辑库编号', es: '索引筛选', sqlite: '' }[p.kind]}
+                          <input
+                            value={p.database}
+                            placeholder={p.kind === 'es' ? '如 logs-*，默认全部' : '可留空'}
+                            onChange={(e) => edit({ database: e.target.value })}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </>
+                )}
+              </>
+            )
           )}
-          {!local && !(login && p.saved) && (
+          {!local && (!hasTabs || section === 'general') && !(login && p.saved) && (
             <Password
               value={p.password}
               saved={p.saved && p.password === undefined}
@@ -344,61 +482,263 @@ export function Connection({
               onChange={(password) => edit({ password })}
             />
           )}
-          {!login && !local && (
+          {!login && !local && (!hasTabs || section === 'general') && (
             <div className="options">
               <label>
                 <input type="checkbox" checked={remember} onChange={(e) => rememberSet(e.target.checked)} />
                 记住{key ? '口令' : '密码'}（系统加密）
               </label>
-              {p.kind !== 'ssh' && (
-                <label>
-                  <input type="checkbox" checked={p.tls} onChange={(e) => edit({ tls: e.target.checked })} />
-                  启用 TLS
-                </label>
+            </div>
+          )}
+          {hasTabs && section === 'ssl' && (
+            <div className="conn-panel">
+              <label>
+                SSL / TLS 模式
+                <select
+                  value={sslMode}
+                  onChange={(e) => {
+                    const next = e.target.value as SslMode
+                    edit({ sslMode: next, tls: next !== 'disabled' })
+                  }}
+                >
+                  {sslChoices.map((o) => (
+                    <option key={o.mode} value={o.mode}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="conn-hint">
+                <ShieldCheck size={15} />
+                <span>{activeSsl.desc}</span>
+              </div>
+              {sslMode !== 'disabled' && (
+                <>
+                  <CertField
+                    label="CA 证书（可选）"
+                    value={p.sslCa}
+                    placeholder="留空使用系统默认受信任 CA"
+                    onPick={() => chooseCert('sslCa', 'CA 证书')}
+                    onClear={() => edit({ sslCa: undefined })}
+                  />
+                  <div className="two">
+                    <CertField
+                      label="客户端证书（可选）"
+                      value={p.sslCert}
+                      placeholder="双向认证 mTLS 用"
+                      onPick={() => chooseCert('sslCert', '客户端证书')}
+                      onClear={() => edit({ sslCert: undefined })}
+                    />
+                    <CertField
+                      label="客户端私钥（可选）"
+                      value={p.sslKey}
+                      placeholder="配合客户端证书使用"
+                      onPick={() => chooseCert('sslKey', '客户端私钥')}
+                      onClear={() => edit({ sslKey: undefined })}
+                    />
+                  </div>
+                </>
+              )}
+              {p.kind === 'mysql' && (sslMode === 'preferred' || sslMode === 'disabled') && (
+                <div className="options">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allowPubKey}
+                      onChange={(e) => edit({ allowPublicKeyRetrieval: e.target.checked })}
+                    />
+                    允许公钥检索（兼容未开 SSL 的 MySQL 8.0 caching_sha2_password 账号）
+                  </label>
+                </div>
               )}
             </div>
           )}
-          {!local && p.kind !== 'ssh' && (!login || gateway) && (
-            <div className="tunnel-config">
-              {!login && (
-                <label>
-                  <span>
-                    <Route />
-                    SSH 隧道
-                  </span>
-                  <select
-                    aria-label="SSH 跳板"
-                    value={p.sshId || ''}
-                    onChange={(e) => {
+          {hasTabs && section === 'ssh' && (
+            <div className="conn-panel">
+              <div className="segments">
+                {(
+                  [
+                    ['none', '直接连接'],
+                    ['existing', '已有 SSH 连接'],
+                    ['custom', '自定义 SSH 隧道'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={tunnelMode === mode ? 'chosen' : ''}
+                    onClick={() => {
                       setSshPassword(undefined)
-                      edit({ sshId: e.target.value || undefined })
+                      if (mode === 'none') {
+                        edit({ sshId: undefined, sshTunnel: undefined })
+                      } else if (mode === 'existing') {
+                        edit({ sshTunnel: undefined, sshId: p.sshId || gates[0]?.id })
+                      } else {
+                        edit({
+                          sshId: undefined,
+                          sshTunnel: p.sshTunnel ?? { host: '', port: 22, user: 'root' },
+                        })
+                      }
                     }}
                   >
-                    <option value="">直接连接</option>
-                    {gates.map((g) => (
-                      <option value={g.id} key={g.id}>
-                        {g.name} · {g.user}@{g.host}:{g.port}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {tunnelMode === 'none' && (
+                <div className="conn-hint">
+                  <Route size={15} />
+                  <span>直接连接到 {p.host || '目标主机'}:{p.port}，不经由 SSH 跳板转发。</span>
+                </div>
               )}
-              {gateway ? (
-                <>
-                  <p>
-                    <ShieldCheck />经 {gateway.name} 访问 {p.host}:{p.port}，请填写从跳板可达的数据库地址。
-                  </p>
-                  {!gateway.saved && (
-                    <Password
-                      value={sshPassword}
-                      onChange={setSshPassword}
-                      phrase={!!gateway.keyFile}
-                      gateway
-                    />
+              {tunnelMode === 'existing' && (
+                <div className="tunnel-config">
+                  <label>
+                    <span>
+                      <Route />
+                      选择已有 SSH
+                    </span>
+                    <select
+                      aria-label="SSH 跳板"
+                      value={p.sshId || ''}
+                      onChange={(e) => {
+                        setSshPassword(undefined)
+                        edit({ sshId: e.target.value || undefined, sshTunnel: undefined })
+                      }}
+                    >
+                      <option value="">请选择 SSH 连接</option>
+                      {gates.map((g) => (
+                        <option value={g.id} key={g.id}>
+                          {g.name} · {g.user}@{g.host}:{g.port}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {gateway ? (
+                    <>
+                      <p>
+                        <ShieldCheck />经 {gateway.name} 访问 {p.host}:{p.port}，常规页请填写跳板机可达的内网地址。
+                      </p>
+                      {!gateway.saved && (
+                        <Password
+                          value={sshPassword}
+                          onChange={setSshPassword}
+                          phrase={!!gateway.keyFile}
+                          gateway
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <p>
+                      {gates.length
+                        ? '请从下拉列表选择一个已保存的 SSH 连接。'
+                        : '暂无已保存的 SSH 连接，可直接切换上方「自定义 SSH 隧道」。'}
+                    </p>
                   )}
+                </div>
+              )}
+              {tunnelMode === 'custom' && p.sshTunnel && (
+                <>
+                  <div className="two address">
+                    <label>
+                      SSH 跳板主机
+                      <input
+                        value={p.sshTunnel.host}
+                        onChange={(e) => editTunnel({ host: e.target.value })}
+                        placeholder="跳板机 IP 或域名"
+                      />
+                    </label>
+                    <label>
+                      SSH 端口
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={p.sshTunnel.port || ''}
+                        onChange={(e) => editTunnel({ port: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                  <div className="two">
+                    <label>
+                      SSH 用户名
+                      <input
+                        autoComplete="off"
+                        value={p.sshTunnel.user}
+                        onChange={(e) => editTunnel({ user: e.target.value })}
+                        placeholder="必填"
+                      />
+                    </label>
+                    <label>
+                      SSH 私钥文件（可选）
+                      <div className="field">
+                        <input
+                          value={p.sshTunnel.keyFile?.split(/[\\/]/).pop() || ''}
+                          title={p.sshTunnel.keyFile || ''}
+                          placeholder="默认密码登录"
+                          readOnly
+                        />
+                        {p.sshTunnel.keyFile && (
+                          <button
+                            type="button"
+                            onClick={() => editTunnel({ keyFile: undefined, password: '' })}
+                          >
+                            <X />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          title="选择 SSH 私钥"
+                          onClick={() =>
+                            attempt(async () => {
+                              const keyFile = await window.pier.chooseKey()
+                              if (keyFile) editTunnel({ keyFile, password: '' })
+                            })
+                          }
+                        >
+                          <FileKey />
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+                  <Password
+                    value={p.sshTunnel.password}
+                    saved={!!p.sshTunnel.saved && p.sshTunnel.password === undefined}
+                    phrase={!!p.sshTunnel.keyFile}
+                    gateway
+                    onChange={(password) => editTunnel({ password })}
+                  />
+                  <div className="options">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={rememberSsh}
+                        onChange={(e) => rememberSshSet(e.target.checked)}
+                      />
+                      记住跳板{p.sshTunnel.keyFile ? '口令' : '密码'}（系统加密）
+                    </label>
+                  </div>
+                  <div className="conn-hint">
+                    <ShieldCheck size={15} />
+                    <span>独立保存在当前连接内，不会在左侧 SSH 列表中新增项；常规页请填写跳板可达的数据库地址。</span>
+                  </div>
                 </>
-              ) : (
-                !gates.length && <p>如需访问内网数据库，请先保存一个 SSH 连接。</p>
+              )}
+            </div>
+          )}
+          {login && !local && p.kind !== 'ssh' && (gateway || p.sshTunnel) && (
+            <div className="tunnel-config">
+              <p>
+                <ShieldCheck />经 {gateway ? gateway.name : `${p.sshTunnel!.host}:${p.sshTunnel!.port}`} 访问{' '}
+                {p.host}:{p.port}
+              </p>
+              {((gateway && !gateway.saved) || (p.sshTunnel && !p.sshTunnel.saved)) && (
+                <Password
+                  value={sshPassword}
+                  onChange={setSshPassword}
+                  phrase={!!(gateway?.keyFile || p.sshTunnel?.keyFile)}
+                  gateway
+                />
               )}
             </div>
           )}
