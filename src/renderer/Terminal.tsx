@@ -326,6 +326,8 @@ export function Terminal({
         targetId={id + '::' + tabId}
         ready={ready && !disconnected}
         active={active}
+        cwd={cwd}
+        session={{ name: profile.name, user: profile.user, host: profile.host, port: profile.port }}
         sessions={sessions}
         notify={notify}
         draft={draft}

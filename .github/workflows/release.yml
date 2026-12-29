@@ -106,18 +106,21 @@ jobs:
   release:
     name: Bundle Checksums & Publish Release
     needs: [build-windows, build-macos]
+    if: always() && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Download Windows artifacts
+        if: needs.build-windows.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: querypier-windows
           path: release-files
 
       - name: Download macOS artifacts
+        if: needs.build-macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: querypier-macos
@@ -125,8 +128,15 @@ jobs:
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-files
+        shell: bash
         run: |
-          sha256sum *.exe *.dmg *.zip > SHA256SUMS.txt
+          shopt -s nullglob
+          files=(*.exe *.dmg *.zip)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No release artifacts found" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 

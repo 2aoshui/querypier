@@ -356,6 +356,54 @@
 .quick-code {
   font-family: var(--mono);
 }
+.quick-vars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quick-vars-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.quick-var-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.quick-var-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--secondary);
+  cursor: pointer;
+}
+.quick-var-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--focus);
+}
+.quick-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.quick-preview small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.quick-preview code {
+  font: 12px var(--mono);
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .ssh-workbench .file-splitter {
   height: 6px;
   flex: none;

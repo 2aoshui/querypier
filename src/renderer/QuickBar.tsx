@@ -18,6 +18,12 @@ import {
   CornerDownLeft,
 } from 'lucide-react'
 import type { QuickCommand } from '../shared/types'
+import {
+  commandVarPresets,
+  expandCommandVariables,
+  hasCommandVariables,
+  type CommandVarContext,
+} from '../shared/command-vars'
 import { message, type Notify } from './model'
 import { Modal } from './Dialogs'
 
@@ -34,11 +40,13 @@ interface Props {
   targetId: string
   active: boolean
   ready: boolean
+  cwd?: string
+  session?: Omit<SessionTarget, 'targetId'>
   sessions: SessionTarget[]
   notify: Notify
   draft: Ref<DraftHandle>
 }
-export function QuickBar({ targetId, active, ready, sessions, notify, draft }: Props) {
+export function QuickBar({ targetId, active, ready, cwd, session, sessions, notify, draft }: Props) {
   const [text, type] = useState('')
   const [items, list] = useState<QuickCommand[]>([])
   const [filter, search] = useState('')
@@ -59,6 +67,17 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
     (c) => c.group,
   )
   const multiple = all && sessions.length > 1
+  function varContext(): CommandVarContext {
+    const info = session ?? sessions.find((s) => s.targetId === targetId)
+    return {
+      now: new Date(),
+      host: info?.host,
+      user: info?.user,
+      port: info?.port,
+      session: info?.name,
+      cwd,
+    }
+  }
   function fill(line: string) {
     open(undefined)
     type(line)
@@ -67,6 +86,9 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
       input.current?.focus()
       input.current?.setSelectionRange(line.length, line.length)
     })
+  }
+  function pickCommand(template: string) {
+    fill(expandCommandVariables(template, varContext()))
   }
   useImperativeHandle(draft, () => ({ fill }))
   useEffect(() => {
@@ -132,8 +154,9 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
   function submit() {
     if (!ready || busy || !text.trim()) return
     open(undefined)
-    if (multiple) confirm({ targets: sessions, line: text })
-    else void send([targetId], text)
+    const line = expandCommandVariables(text, varContext())
+    if (multiple) confirm({ targets: sessions, line })
+    else void send([targetId], line)
   }
   return (
     <>
@@ -215,7 +238,7 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
                 value={filter}
                 onChange={(e) => search(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && groups.size) fill([...groups.values()][0][0].text)
+                  if (e.key === 'Enter' && groups.size) pickCommand([...groups.values()][0][0].text)
                 }}
               />
             </label>
@@ -238,8 +261,12 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
                       <button
                         key={cmd.id}
                         className="quick-item"
-                        title={cmd.text}
-                        onClick={() => fill(cmd.text)}
+                        title={
+                          hasCommandVariables(cmd.text)
+                            ? cmd.text + '\n展开结果：' + expandCommandVariables(cmd.text, varContext())
+                            : cmd.text
+                        }
+                        onClick={() => pickCommand(cmd.text)}
                       >
                         <span>{cmd.name}</span>
                         <code>{cmd.text}</code>
@@ -319,7 +346,13 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
         )}
       </div>
       {manager && (
-        <CommandManager initial={manager} items={items} close={() => manage(undefined)} update={list} />
+        <CommandManager
+          initial={manager}
+          items={items}
+          context={varContext()}
+          close={() => manage(undefined)}
+          update={list}
+        />
       )}
       {pending && (
         <Modal
@@ -365,11 +398,13 @@ export function QuickBar({ targetId, active, ready, sessions, notify, draft }: P
 function CommandManager({
   initial,
   items,
+  context,
   close,
   update,
 }: {
   initial: 'list' | QuickCommand
   items: QuickCommand[]
+  context: CommandVarContext
   close: () => void
   update: (a: QuickCommand[]) => void
 }) {
@@ -378,9 +413,24 @@ function CommandManager({
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
   const [term, search] = useState('')
+  const codeInput = useRef<HTMLInputElement>(null)
   const groups = [
     ...new Set([...items.map((i) => i.group), '常用', '系统状态', '开发', '部署', '日志', '运维']),
   ]
+  function insertVariable(token: string) {
+    if (!editing) return
+    const el = codeInput.current
+    const start = el?.selectionStart ?? editing.text.length
+    const end = el?.selectionEnd ?? editing.text.length
+    const next = editing.text.slice(0, start) + token + editing.text.slice(end)
+    report('')
+    edit({ ...editing, text: next })
+    const pos = start + token.length
+    requestAnimationFrame(() => {
+      el?.focus()
+      el?.setSelectionRange(pos, pos)
+    })
+  }
   function back() {
     edit(undefined)
     remove(undefined)
@@ -452,6 +502,7 @@ function CommandManager({
               <label>
                 指令内容
                 <input
+                  ref={codeInput}
                   required
                   className="quick-code"
                   maxLength={8192}
@@ -468,9 +519,31 @@ function CommandManager({
                     report('')
                     edit({ ...editing, text: e.target.value })
                   }}
-                  placeholder="例如 tail -n 100 app.log"
+                  placeholder="例如 bash deploy.sh {{#YYYYMMDD#}}"
                 />
               </label>
+              <div className="quick-vars">
+                <span className="quick-vars-label">点击插入动态变量（支持自定义日期格式与 ±Nd 偏移）：</span>
+                <div className="quick-var-list">
+                  {commandVarPresets.map((v) => (
+                    <button
+                      key={v.token}
+                      type="button"
+                      className="quick-var-chip"
+                      title={v.token + ' · ' + v.description}
+                      onClick={() => insertVariable(v.token)}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {hasCommandVariables(editing.text) && (
+                <div className="quick-preview">
+                  <small>点击指令后的展开预览</small>
+                  <code>{expandCommandVariables(editing.text, context)}</code>
+                </div>
+              )}
               <p>保存在本机，所有 SSH 标签均可使用。请勿在指令中保存密码或令牌。</p>
             </>
           ) : (
