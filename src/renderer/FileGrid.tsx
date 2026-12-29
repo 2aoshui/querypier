@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect, type MouseEvent } from 'react'
+import { memo, useMemo, useRef, useState, useEffect, type MouseEvent } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -17,7 +17,9 @@ import {
   LoaderCircle,
 } from 'lucide-react'
 import type { RemoteFile } from '../shared/types'
+import { textCollator } from '../shared/sort'
 import { bytes } from './Inspector'
+import { useVirtualRows } from './useVirtualRows'
 
 export const child = (directory: string, name: string) => (directory === '/' ? '' : directory) + '/' + name
 export const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
@@ -59,7 +61,7 @@ interface Props {
   transfer: (name: string) => void
   context?: (e: MouseEvent, file?: RemoteFile) => void
 }
-export function FileGrid({
+export const FileGrid = memo(function FileGrid({
   preview,
   files,
   local,
@@ -75,21 +77,22 @@ export function FileGrid({
   const [sort, order] = useState<keyof RemoteFile>('name')
   const [desc, reverse] = useState(false)
   const master = useRef<HTMLInputElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
   const rows = useMemo(() => {
-    const collate = new Intl.Collator('zh-CN', { numeric: true })
-    return files
-      .filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()))
-      .sort((a, b) => {
-        const folders = Number(b.type === 'directory') - Number(a.type === 'directory')
-        const cmp =
-          sort === 'name' || sort === 'type'
-            ? collate.compare(a[sort], b[sort])
-            : (a[sort] || 0) - (b[sort] || 0)
-        return folders || (desc ? -cmp : cmp) || collate.compare(a.name, b.name)
-      })
+    const needle = filter.toLowerCase()
+    const filtered = needle ? files.filter((f) => f.name.toLowerCase().includes(needle)) : [...files]
+    return filtered.sort((a, b) => {
+      const folders = Number(b.type === 'directory') - Number(a.type === 'directory')
+      const cmp =
+        sort === 'name' || sort === 'type'
+          ? textCollator.compare(a[sort], b[sort])
+          : (a[sort] || 0) - (b[sort] || 0)
+      return folders || (desc ? -cmp : cmp) || textCollator.compare(a.name, b.name)
+    })
   }, [files, filter, sort, desc])
-  const available = rows.filter((f) => f.type === 'file').map((f) => f.name)
-  const selected = new Set(checked)
+  const win = useVirtualRows(scroller, rows.length, 32, 100, 14)
+  const available = useMemo(() => rows.filter((f) => f.type === 'file').map((f) => f.name), [rows])
+  const selected = useMemo(() => new Set(checked), [checked])
   const all = !!available.length && available.every((name) => selected.has(name))
   useEffect(() => {
     if (master.current) master.current.indeterminate = !!checked.length && !all
@@ -106,6 +109,7 @@ export function FileGrid({
   ]
   return (
     <div
+      ref={scroller}
       className={'ssh-list' + (local ? ' local-grid' : ' remote-grid') + (compact ? ' compact-grid' : '')}
       onContextMenu={(e) => context?.(e)}
     >
@@ -133,7 +137,8 @@ export function FileGrid({
         ))}
         <span />
       </div>
-      {rows.map((f) => {
+      {win.topPad > 0 && <div aria-hidden="true" style={{ height: win.topPad }} />}
+      {rows.slice(win.start, win.end).map((f) => {
         const rowChecked = selected.has(f.name)
         return (
           <div
@@ -195,10 +200,11 @@ export function FileGrid({
           </div>
         )
       })}
+      {win.bottomPad > 0 && <div aria-hidden="true" style={{ height: win.bottomPad }} />}
       {!rows.length && <div className="ssh-file-status">{filter ? '没有匹配的文件' : '空目录'}</div>}
     </div>
   )
-}
+})
 
 export type Branches = Map<string, RemoteFile[]>
 interface TreeProps {

@@ -126,16 +126,26 @@ function Divider({
   min,
   max,
   change,
+  commit,
 }: {
   edge: Edge
   value: number
   min: number
   max: number
   change: (v: number) => void
+  commit: (v: number) => void
 }) {
   const start = useRef<{ x: number; width: number } | undefined>(undefined)
+  const latest = useRef<number | undefined>(undefined)
   const direction = edge === 'left' ? 1 : -1
   const label = edge === 'left' ? '左侧栏宽度' : '右侧栏宽度'
+  const finish = () => {
+    if (latest.current !== undefined) {
+      commit(latest.current)
+      latest.current = undefined
+    }
+    start.current = undefined
+  }
   return (
     <div
       className={'panel-divider divider-' + edge}
@@ -150,21 +160,30 @@ function Divider({
       onPointerDown={(e) => {
         if (e.button !== 0) return
         start.current = { x: e.clientX, width: value }
+        latest.current = undefined
         e.currentTarget.setPointerCapture(e.pointerId)
       }}
       onPointerMove={(e) => {
         if (!start.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
-        change(clamp(start.current.width + (e.clientX - start.current.x) * direction, min, max))
+        const next = clamp(start.current.width + (e.clientX - start.current.x) * direction, min, max)
+        latest.current = next
+        change(next)
       }}
-      onLostPointerCapture={() => {
-        start.current = undefined
+      onPointerUp={finish}
+      onLostPointerCapture={finish}
+      onDoubleClick={() => {
+        change(0)
+        commit(0)
       }}
-      onDoubleClick={() => change(0)}
       onKeyDown={(e) => {
-        if (e.key === 'Home') change(0)
-        else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-          change(clamp(value + (e.key === 'ArrowLeft' ? -10 : 10) * direction, min, max))
-        else return
+        if (e.key === 'Home') {
+          change(0)
+          commit(0)
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const next = clamp(value + (e.key === 'ArrowLeft' ? -10 : 10) * direction, min, max)
+          change(next)
+          commit(next)
+        } else return
         e.preventDefault()
       }}
     />
@@ -213,10 +232,6 @@ export function usePreferences(side: boolean) {
     localStorage.tableLimit = String(defaults.limit)
     localStorage.keyOrder = defaults.desc ? 'desc' : 'asc'
   }, [wrap, defaults])
-  useEffect(() => {
-    localStorage.leftWidth = String(widths.left)
-    localStorage.rightWidth = String(widths.right)
-  }, [widths])
   // Keep enough room for the query toolbar even when both panels are open.
   const available = Math.max(414, viewport - 530)
   const left = clamp(
@@ -233,6 +248,9 @@ export function usePreferences(side: boolean) {
   const leftMax = Math.min(560, available - right)
   function changeWidth(edge: Edge, value: number) {
     save((old) => ({ ...old, [edge]: value }))
+  }
+  function commitWidth(edge: Edge, value: number) {
+    localStorage[edge === 'left' ? 'leftWidth' : 'rightWidth'] = String(value)
   }
   function setFont(area: FontArea, value: number) {
     const spec = fontSpecs.find((s) => s.key === area)
@@ -275,12 +293,30 @@ export function usePreferences(side: boolean) {
     style,
     left,
     right,
-    reset: () => save({ left: 0, right: 0 }),
+    reset: () => {
+      save({ left: 0, right: 0 })
+      localStorage.leftWidth = '0'
+      localStorage.rightWidth = '0'
+    },
     leftHandle: (
-      <Divider edge="left" min={210} max={leftMax} value={left} change={(n) => changeWidth('left', n)} />
+      <Divider
+        edge="left"
+        min={210}
+        max={leftMax}
+        value={left}
+        change={(n) => changeWidth('left', n)}
+        commit={(n) => commitWidth('left', n)}
+      />
     ),
     rightHandle: (
-      <Divider edge="right" min={204} max={rightMax} value={right} change={(n) => changeWidth('right', n)} />
+      <Divider
+        edge="right"
+        min={204}
+        max={rightMax}
+        value={right}
+        change={(n) => changeWidth('right', n)}
+        commit={(n) => commitWidth('right', n)}
+      />
     ),
   }
 }
@@ -310,7 +346,13 @@ export function Settings({
           {themes
             .filter((t) => !t.light)
             .map((t) => (
-              <button key={t.id} title={t.note} onClick={() => setTheme(t)} aria-pressed={theme.id === t.id}>
+              <button
+                key={t.id}
+                data-theme-id={t.id}
+                title={t.note}
+                onClick={() => setTheme(t)}
+                aria-pressed={theme.id === t.id}
+              >
                 <span className="swatch" data-theme={t.id}>
                   <i />
                   <b />
@@ -329,7 +371,13 @@ export function Settings({
           {themes
             .filter((t) => t.light)
             .map((t) => (
-              <button key={t.id} title={t.note} onClick={() => setTheme(t)} aria-pressed={theme.id === t.id}>
+              <button
+                key={t.id}
+                data-theme-id={t.id}
+                title={t.note}
+                onClick={() => setTheme(t)}
+                aria-pressed={theme.id === t.id}
+              >
                 <span className="swatch light" data-theme={t.id}>
                   <i />
                   <b />

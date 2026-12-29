@@ -12,13 +12,14 @@ import { buildMysqlSsl, loadSslMaterials, resolveSslMode } from './tls'
 export interface SqlSession {
   tree(database?: string): Promise<DbObject[]>
   select(database: string): Promise<void>
+  ensureReady(): Promise<void>
   changeTable(change: TableChange, expected?: string): Promise<DesignPlan>
   exportTable(table: string, format: TableFormat, path: string): Promise<number>
   design(table: string, change: DesignChange, expected?: string): Promise<DesignPlan>
   details(table: string): Promise<TableDetails>
   browse(options: Browse): Promise<TablePage>
   writeRow(change: WriteRow): Promise<void>
-  query(text: string, unbound?: boolean): Promise<Grid>
+  query(text: string, unbound?: boolean, signal?: AbortSignal): Promise<Grid>
   objects(database?: string, only?: string): Promise<DbObject[]>
   importRows(table: string, columns: string[], rows: Cell[][]): Promise<number>
   close(): Promise<void>
@@ -53,13 +54,20 @@ class Session implements SqlSession {
     }
   }
 
+  ensureReady() {
+    return this.run((db) => db.ensureReady())
+  }
+
   changeTable(change: TableChange, expected?: string) {
     return this.run(async (db) => {
       await db.ensureReady()
       const work = () => changeTable(db, change, expected)
-      return expected !== undefined && (db.kind === 'sqlite' || change.op === 'clear')
-        ? transaction(db, work)
-        : work()
+      const res =
+        expected !== undefined && (db.kind === 'sqlite' || change.op === 'clear')
+          ? await transaction(db, work)
+          : await work()
+      if (expected !== undefined) db.invalidateMetadata()
+      return res
     })
   }
   exportTable(table: string, format: TableFormat, path: string) {
@@ -69,7 +77,9 @@ class Session implements SqlSession {
     return this.run(async (db) => {
       await db.ensureReady()
       const work = () => designTable(db, table, change, expected)
-      return expected !== undefined && db.kind === 'sqlite' ? transaction(db, work) : work()
+      const res = expected !== undefined && db.kind === 'sqlite' ? await transaction(db, work) : await work()
+      if (expected !== undefined) db.invalidateMetadata()
+      return res
     })
   }
   details(table: string) {
@@ -96,18 +106,25 @@ class Session implements SqlSession {
       return this.run(() => (database ? driver.tables(database) : driver.databases()))
     return this.objects(database)
   }
-  query(text: string, unbound?: boolean) {
+  query(text: string, unbound?: boolean, signal?: AbortSignal) {
     return this.run(async (db) => {
       if (!text.trim() || text.includes('\0')) throw new Error('请输入有效的 SQL')
       if (
         unbound &&
         db.kind === 'mysql' &&
         !/^\s*(?:SHOW\s+DATABASES\b|USE\b|SELECT\s+VERSION\(\)\s*;?\s*$)/i.test(text) &&
-        (await db.currentDatabase())
+        (await db.currentDatabase(true))
       )
         throw Error('当前查询尚未绑定数据库，请在运行前选择数据库')
-      const grid = await db.query(text)
-      if (db.kind === 'mysql' && /^\s*USE\b/i.test(text)) grid.database = await db.currentDatabase()
+      const grid = await db.query(text, false, signal)
+      if (db.kind === 'mysql') {
+        if (/^\s*USE\b/i.test(text)) {
+          db.invalidateDatabase()
+          grid.database = await db.currentDatabase(true)
+        } else if (/^\s*(?:CREATE|DROP|ALTER|RENAME|TRUNCATE)\b/i.test(text)) {
+          db.invalidateMetadata()
+        }
+      }
       return grid
     })
   }
@@ -143,9 +160,8 @@ class Session implements SqlSession {
           throw new Error(`目标表中不存在该可写字段：${name}`)
         }
       }
-      const sql = insertSql(db, table, columns)
       return transaction(db, async () => {
-        for (const row of rows) await db.execute(sql, row)
+        await db.executeBatchInsert(table, columns, rows)
         return rows.length
       })
     })

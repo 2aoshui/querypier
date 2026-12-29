@@ -3,6 +3,7 @@ import type { Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import {
   Play,
+  Square,
   FilePlus2,
   CodeXml,
   Route,
@@ -29,6 +30,7 @@ import './query.css'
 import { Modal, Transfer, Engine, Connection } from './Dialogs'
 import { Editor } from './Editor'
 import { dbTarget, gatewayFor, isSql, message, type Tab, type Notify, type Ensure } from './model'
+import { formatJsonLossless } from '../shared/json-format'
 import type { DbObject, Grid, Profile } from '../shared/types'
 
 type Props = {
@@ -41,6 +43,7 @@ type Props = {
   closing: boolean
   finishClose: (confirmed: boolean) => void
   markDirty: (value: boolean) => void
+  markRunning?: (value: boolean) => void
   openScript: (code: string) => void
   active: boolean
   profiles: Profile[]
@@ -70,6 +73,7 @@ export function Workbench({
   closing,
   finishClose,
   markDirty,
+  markRunning,
   openScript,
   openTable,
   active,
@@ -82,6 +86,8 @@ export function Workbench({
   editorAppearance,
 }: Props) {
   const [busy, wait] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const activeTask = useRef('')
   const [result, show] = useState<Grid>()
   const [err, report] = useState('')
   const [ms, time] = useState(0)
@@ -116,14 +122,34 @@ export function Workbench({
     v.focus()
   }
   const text = () => editor.current!.state.doc.toString()
+  async function stopTask() {
+    const taskId = activeTask.current
+    if (!taskId || stopping) return
+    setStopping(true)
+    try {
+      const res = await window.pier.cancelTask(taskId)
+      if (res.note) notify(res.note, true)
+    } catch (e) {
+      notify(message(e), true)
+    } finally {
+      if (activeTask.current === taskId) setStopping(false)
+    }
+  }
   async function execute(q: string) {
     if (busy) return
+    const taskId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${tab.id}-${Date.now()}`
+    activeTask.current = taskId
     const start = performance.now()
     wait(true)
+    setStopping(false)
+    markRunning?.(true)
     report('')
     show(undefined)
     try {
-      const grid = await window.pier.query(dbTarget(p), q)
+      const grid = await window.pier.query(dbTarget(p), q, taskId)
       if (grid.database) chooseDatabase(grid.database)
       time(Math.round(performance.now() - start))
       show(grid)
@@ -133,7 +159,12 @@ export function Workbench({
     } catch (e) {
       report(message(e))
     } finally {
+      if (activeTask.current === taskId) {
+        activeTask.current = ''
+        setStopping(false)
+      }
       wait(false)
+      markRunning?.(false)
       bump((n) => n + 1)
       record((old) => [q, ...old.filter((t) => t !== q)].slice(0, 40))
     }
@@ -184,7 +215,7 @@ export function Workbench({
     } else void execute(q)
   }
   useEffect(() => {
-    if (!tab.auto) return
+    if (!tab.auto || tab.detached) return
     if (p.kind === 'mysql' && !p.database && tab.code === 'SHOW DATABASES;' && schemas.length) {
       show({ columns: ['Database'], rows: schemas.map((o) => [o.name]) })
       return
@@ -205,7 +236,7 @@ export function Workbench({
       } else {
         const [line, ...body] = text().trim().split('\n')
         if (!body.length) return
-        write(line + '\n' + JSON.stringify(JSON.parse(body.join('\n')), null, 2))
+        write(line + '\n' + formatJsonLossless(body.join('\n'), 2))
       }
     } catch (e) {
       notify(message(e), true)
@@ -247,15 +278,28 @@ export function Workbench({
     }
   }
   const runButton = (
-    <button
-      className="primary run"
-      title="执行选中内容或全部文本 (Ctrl+Enter)"
-      onClick={() => run()}
-      disabled={busy || tab.detached}
-    >
-      {busy ? <LoaderCircle className="spin" /> : <Play size={14} fill="currentColor" />}运行{' '}
-      <kbd>Ctrl ↵</kbd>
-    </button>
+    <>
+      <button
+        className="primary run"
+        title="执行选中内容或全部文本 (Ctrl+Enter)"
+        onClick={() => run()}
+        disabled={busy || tab.detached}
+      >
+        {busy ? <LoaderCircle className="spin" /> : <Play size={14} fill="currentColor" />}运行{' '}
+        <kbd>Ctrl ↵</kbd>
+      </button>
+      {busy && (
+        <button
+          className="danger-text"
+          title="停止当前执行中的任务"
+          disabled={stopping}
+          onClick={() => void stopTask()}
+        >
+          <Square size={13} fill="currentColor" />
+          {stopping ? '停止中…' : '停止'}
+        </button>
+      )}
+    </>
   )
   return (
     <>
@@ -511,26 +555,45 @@ export function Workbench({
             finishClose(false)
           }}
         >
-          <p>「{tab.name}」有未保存的内容。关闭后将无法恢复。</p>
+          <p>
+            {tab.dirty && `「${tab.name}」有未保存的内容，关闭后将无法恢复。`}
+            {busy &&
+              `「${tab.name}」当前仍有查询在执行。选择「停止并关闭」会向数据库发送取消请求（写入操作请自行核对结果，不会自动重试）。`}
+          </p>
           {saveError && <div className="error">{saveError}</div>}
           <footer>
-            <button disabled={saving} onClick={() => finishClose(true)}>
-              放弃更改
+            <button
+              disabled={saving || stopping}
+              onClick={async () => {
+                if (busy) await stopTask()
+                finishClose(true)
+              }}
+            >
+              {busy ? (tab.dirty ? '停止并放弃更改' : '停止任务并关闭') : '放弃更改'}
             </button>
             <div className="grow" />
             <button
-              disabled={saving}
+              disabled={saving || stopping}
               onClick={() => {
                 setSaveError('')
                 finishClose(false)
               }}
             >
-              继续编辑
+              继续留在标签
             </button>
-            <button disabled={saving} className="primary" onClick={() => save(true)}>
-              <Save />
-              保存并关闭
-            </button>
+            {tab.dirty && (
+              <button
+                disabled={saving || stopping}
+                className="primary"
+                onClick={async () => {
+                  if (busy) await stopTask()
+                  await save(true)
+                }}
+              >
+                <Save />
+                保存并关闭
+              </button>
+            )}
           </footer>
         </Modal>
       )}

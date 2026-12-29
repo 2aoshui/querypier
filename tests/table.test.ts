@@ -105,3 +105,103 @@ test('表编辑 · 只读对象、用户事务与大整数', async (t) => {
     await assert.rejects(db.writeRow({ ...patch, table, revision: view.revision }), /只读|视图/)
   }
 })
+
+test('结构页独立加载 · 单行 BLOB 超过 16 MiB 限制时仍可直接读取字段结构与 DDL', async (t) => {
+  const db = await openSql(samples[0], ':memory:')
+  t.after(() => db.close())
+  await db.query('CREATE TABLE huge_blob(id INTEGER PRIMARY KEY, payload BLOB)')
+  await db.query('INSERT INTO huge_blob VALUES(1, zeroblob(9437184))')
+  await assert.rejects(db.browse({ table: 'huge_blob', offset: 0, limit: 20 }), /16 MiB/)
+  const schema = await db.browse({ table: 'huge_blob', offset: 0, limit: 20, schemaOnly: true })
+  assert.deepEqual(schema.columns, ['id', 'payload'])
+  assert.deepEqual(schema.rows, [])
+  assert.equal(schema.fields.length, 2)
+  const info = await db.details('huge_blob')
+  assert.match(info.ddl, /CREATE TABLE huge_blob/)
+})
+
+test('MySQL 热翻页 · 复用只读元数据使同库翻页仅发 1 次数据库调用，写入和刷新强制重读', async () => {
+  const { MySQL } = await import('../src/main/sqlDriver')
+  const { browseTable, writeTableRow } = await import('../src/main/table')
+  const calls: string[] = []
+  const fakePromise = {
+    async ping() {
+      calls.push('PING')
+    },
+    async query(arg: string | { sql: string }) {
+      const sql = typeof arg === 'string' ? arg : arg.sql
+      calls.push(sql)
+      if (sql.includes('@@server_uuid')) return [[{ db: 'shop', serverId: 'srv-1' }]]
+      if (sql.includes('SELECT DATABASE()')) return [[{ db: 'shop' }]]
+      return [{ affectedRows: 1, warningStatus: 0, serverStatus: 2 }]
+    },
+    async execute(arg: string | { sql: string }) {
+      const sql = typeof arg === 'string' ? arg : arg.sql
+      calls.push(sql)
+      if (sql.includes('INFORMATION_SCHEMA.TABLES')) {
+        return [
+          [
+            {
+              TABLE_NAME: 'orders',
+              TABLE_TYPE: 'BASE TABLE',
+              ENGINE: 'InnoDB',
+              TABLE_COMMENT: '',
+              COLUMN_NAME: 'id',
+              COLUMN_TYPE: 'bigint',
+              IS_NULLABLE: 'NO',
+              COLUMN_DEFAULT: null,
+              EXTRA: 'auto_increment',
+              COLUMN_COMMENT: '',
+              COLLATION_NAME: null,
+              pk: 1,
+            },
+          ],
+        ]
+      }
+      if (sql.startsWith('SELECT')) {
+        return [
+          [[1], [2]],
+          [{ name: 'id', columnType: 8 }],
+        ]
+      }
+      return [{ affectedRows: 1, warningStatus: 0 }]
+    },
+  }
+  const mysql = Object.create(MySQL.prototype) as InstanceType<typeof MySQL>
+  Object.assign(mysql, {
+    kind: 'mysql',
+    selected: '',
+    dbKnown: false,
+    serverUuid: '',
+    metadataCache: new Map(),
+    connection: { promise: () => fakePromise, destroy() {} },
+  })
+
+  // Cold first page warms database + serverUuid + table metadata.
+  await mysql.select('shop')
+  const page1 = await browseTable(mysql, { table: 'orders', offset: 0, limit: 20 })
+  assert.deepEqual(page1.columnTypes, ['number'])
+
+  // Hot second page turn in same DB must issue <= 2 calls (expected: 1 SELECT call).
+  calls.length = 0
+  await mysql.select('shop')
+  await browseTable(mysql, { table: 'orders', offset: 20, limit: 20 })
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /^SELECT `id` FROM `shop`\.`orders`/)
+
+  // Manual refresh bypasses metadata cache and re-reads INFORMATION_SCHEMA.
+  calls.length = 0
+  await browseTable(mysql, { table: 'orders', offset: 0, limit: 20, refresh: true })
+  assert.ok(calls.some((c) => c.includes('INFORMATION_SCHEMA.TABLES')))
+
+  // Write path ALWAYS bypasses cache and re-reads catalog + identity before writing.
+  calls.length = 0
+  await writeTableRow(mysql, {
+    table: 'orders',
+    revision: page1.revision,
+    op: 'insert',
+    fields: { id: 3 },
+  })
+  assert.ok(calls.some((c) => c.includes('INFORMATION_SCHEMA.TABLES')))
+  assert.ok(calls.some((c) => c.includes('@@server_uuid')))
+})

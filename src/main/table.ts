@@ -16,8 +16,8 @@ function editable(table: Table) {
     return '包含二进制字段，已启用只读模式'
 }
 
-async function describe(db: Driver, name: string) {
-  const table = (await db.catalog(undefined, name)).find((t) => t.name === name)
+async function describe(db: Driver, name: string, useCache = false) {
+  const table = (await db.catalog(undefined, name, useCache)).find((t) => t.name === name)
   if (!table || !table.columns.length) throw Error('找不到这张表，请刷新对象列表')
   const keys = table.columns.filter((c) => c.pk).sort((a, b) => a.pk - b.pk)
   const fields: Field[] = table.columns.map((c) => ({
@@ -34,7 +34,7 @@ async function describe(db: Driver, name: string) {
       (db.kind === 'sqlite' && keys.length === 1 && !!c.pk && /^integer$/i.test(c.type)),
   }))
   const revision = createHash('sha256')
-    .update(JSON.stringify([await db.identity(), table]))
+    .update(JSON.stringify([await db.identity(!useCache), table]))
     .digest('hex')
   const columns = fields.map((f) => f.name)
   const ref = tableRef(db, name)
@@ -42,11 +42,21 @@ async function describe(db: Driver, name: string) {
   return { fields, keys, columns, ref, select, revision, readonly: editable(table) }
 }
 
-export async function browseTable(db: Driver, opts: Browse): Promise<TablePage> {
-  const { table, offset, limit, sort, desc, search, field } = opts
+export async function browseTable(db: Driver, opts: Browse, allowCache = !opts.refresh): Promise<TablePage> {
+  const { table, offset, limit, sort, desc, search, field, schemaOnly } = opts
+  let meta = await describe(db, table, allowCache)
+  const hasUnknownColumn = () =>
+    (sort && !meta.columns.includes(sort)) ||
+    (field && !meta.columns.includes(field)) ||
+    !!opts.rules?.some((r) => !meta.columns.includes(r.field))
+  if (allowCache && hasUnknownColumn()) {
+    db.invalidateMetadata(db.kind === 'mysql' ? db.selected || undefined : undefined, table)
+    meta = await describe(db, table, false)
+  }
+  const { fields, columns, keys, select, revision, readonly } = meta
+  if (schemaOnly) return { columns, rows: [], fields, more: false, revision, readonly }
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500)
     throw Error('无效的分页参数')
-  const { fields, columns, keys, select, revision, readonly } = await describe(db, table)
   if ((sort && !columns.includes(sort)) || (field && !columns.includes(field)))
     throw Error('字段已变化，请刷新表格')
   let sql = select
@@ -109,10 +119,27 @@ export async function browseTable(db: Driver, opts: Browse): Promise<TablePage> 
   if (order.length)
     sql += ' ORDER BY ' + order.map((name) => quote(name) + (desc ? ' DESC' : ' ASC')).join(', ')
   // Only validated integers are embedded. Fetch one extra row to avoid COUNT(*) on large tables.
-  const grid = await db.rows(sql + ' LIMIT ' + (limit + 1) + ' OFFSET ' + offset, params)
-  if (grid.truncated && !grid.rows.length) throw Error('单行数据超过 16 MiB，请改用 SQL 选择部分字段')
-  const more = grid.rows.length > limit || !!grid.truncated
-  return { columns, rows: grid.rows.slice(0, limit), fields, more, revision, readonly }
+  try {
+    const grid = await db.rows(sql + ' LIMIT ' + (limit + 1) + ' OFFSET ' + offset, params)
+    if (grid.truncated && !grid.rows.length) throw Error('单行数据超过 16 MiB，请改用 SQL 选择部分字段')
+    const more = grid.rows.length > limit || !!grid.truncated
+    return {
+      columns,
+      columnTypes: grid.columnTypes,
+      rows: grid.rows.slice(0, limit),
+      fields,
+      more,
+      revision,
+      readonly,
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (allowCache && (code === 'ER_BAD_FIELD_ERROR' || code === 'ER_NO_SUCH_TABLE')) {
+      db.invalidateMetadata(db.kind === 'mysql' ? db.selected || undefined : undefined, table)
+      return browseTable(db, opts, false)
+    }
+    throw error
+  }
 }
 
 function checkValue(field: Field, value: Cell, kind: Driver['kind']) {

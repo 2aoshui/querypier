@@ -22,11 +22,14 @@ import type {
   WriteRow,
   RedisEntry,
   RedisChange,
+  CancelResult,
 } from './types'
 
 export type SyncMode = 'schema' | 'data'
 export interface ImportData extends Grid {
   file: string
+  totalRows?: number
+  snapshotId?: string
 }
 export interface Services {
   profiles(): Promise<Profile[]>
@@ -42,7 +45,8 @@ export interface Services {
   disconnect(id: string): Promise<void>
   columns(id: { id: string; database: string }, table: string): Promise<DbObject>
   objects(id: DbTarget): Promise<DbObject[]>
-  query(id: DbTarget, sql: string): Promise<Grid>
+  query(id: DbTarget, sql: string, taskId?: string): Promise<Grid>
+  cancelTask(taskId: string): Promise<CancelResult>
   changeTable(id: DbTarget, change: TableChange, expected?: string): Promise<DesignPlan>
   exportTable(
     id: DbTarget,
@@ -56,7 +60,8 @@ export interface Services {
   redisEntry(id: string, key: string): Promise<RedisEntry>
   redisChange(id: string, change: RedisChange): Promise<void>
   readImport(): Promise<ImportData | undefined>
-  importRows(id: DbTarget, table: string, grid: Grid): Promise<number>
+  discardImport(snapshotId: string): Promise<void>
+  importRows(id: DbTarget, table: string, grid: Grid | { snapshotId: string }): Promise<number>
   exportRows(grid: Grid, format: 'csv' | 'json'): Promise<string | undefined>
   sync(
     source: DbTarget,
@@ -79,7 +84,7 @@ export interface Services {
   readRemote(id: string, dir: string, name: string, tail: boolean): Promise<RemoteText>
   saveRemote(id: string, dir: string, name: string, text: string, version: string): Promise<RemoteText>
   changeFile(id: string, path: string, change: FileChange): Promise<void>
-  localFiles(id: string, folder?: string[]): Promise<DirectoryListing | undefined>
+  localFiles(id: string, folder?: string[], termId?: string, rootId?: string): Promise<DirectoryListing | undefined>
   transfer(id: string, job: TransferRequest): Promise<TransferReport | undefined>
   updateState(): Promise<UpdateState>
   checkUpdate(silent?: boolean): Promise<UpdateState>
@@ -123,7 +128,7 @@ export type ShellEvent = {
   data?: string
   closed?: string
   shellClosed?: string
-  progress?: { current: number; total: number; name: string }
+  progress?: { taskId: string; termId?: string; current: number; total: number; name: string; done?: boolean }
 }
 export interface Bridge extends Services {
   write(id: string, text: string, termId?: string): void
@@ -152,6 +157,7 @@ export const calls = [
   'objects',
   'columns',
   'query',
+  'cancelTask',
   'changeTable',
   'exportTable',
   'design',
@@ -161,6 +167,7 @@ export const calls = [
   'redisEntry',
   'redisChange',
   'readImport',
+  'discardImport',
   'importRows',
   'exportRows',
   'sync',

@@ -8,13 +8,23 @@ import {
   type ResultSetHeader,
   type RowDataPacket,
 } from 'mysql2'
-import type { Cell, Grid, Profile } from '../shared/types'
+import type { Cell, ColumnKind, Grid, Profile } from '../shared/types'
+import { isNumericSqlType } from '../shared/sort'
 import type { MysqlSslOptions } from './tls'
 import { randomUUID } from 'node:crypto'
 
 export const MAX_ROWS = 10_000
 const DISPLAY_ROWS = 1000
 const MAX_BYTES = 16 * 1024 * 1024
+// MySQL protocol field type codes for DECIMAL, TINY, SHORT, LONG, FLOAT, DOUBLE, LONGLONG, INT24, YEAR, NEWDECIMAL.
+const MYSQL_NUMERIC_TYPES = new Set([0, 1, 2, 3, 4, 5, 8, 9, 13, 246])
+
+function mysqlColumnTypes(fields: FieldPacket[]): ColumnKind[] {
+  return fields.map((f) => {
+    const code = f.columnType ?? f.type
+    return code !== undefined && MYSQL_NUMERIC_TYPES.has(code) ? 'number' : 'text'
+  })
+}
 
 export interface Column {
   name: string
@@ -98,6 +108,30 @@ function singleStatement(db: DatabaseSync, sql: string) {
   return stmt
 }
 
+function batchInsertChunks(columns: string[], rows: Cell[][], maxRows: number, maxParams: number, maxBytes: number) {
+  const perRowParams = Math.max(1, columns.length)
+  const rowCap = Math.max(1, Math.min(maxRows, Math.floor(maxParams / perRowParams)))
+  const batches: Cell[][][] = []
+  let current: Cell[][] = []
+  let bytes = 0
+  for (const row of rows) {
+    let rowBytes = perRowParams * 4
+    for (const cell of row) {
+      if (typeof cell === 'string') rowBytes += Buffer.byteLength(cell) + 4
+      else rowBytes += 12
+    }
+    if (current.length && (current.length >= rowCap || bytes + rowBytes > maxBytes)) {
+      batches.push(current)
+      current = []
+      bytes = 0
+    }
+    current.push(row)
+    bytes += rowBytes
+  }
+  if (current.length) batches.push(current)
+  return batches
+}
+
 export class SQLite {
   readonly kind = 'sqlite'
   private readonly db: DatabaseSync
@@ -116,16 +150,23 @@ export class SQLite {
   async *scan(sql: string) {
     for (const row of singleStatement(this.db, sql).iterate()) yield (row as unknown as unknown[]).map(asCell)
   }
-  async query(sql: string, forSync = false): Promise<Grid> {
+  async query(sql: string, forSync = false, signal?: AbortSignal): Promise<Grid> {
+    if (signal?.aborted) throw new Error('任务已取消')
     const stmt = singleStatement(this.db, sql)
     const out = result(forSync ? MAX_ROWS : DISPLAY_ROWS, forSync)
-    out.grid.columns = stmt.columns().map((column) => column.name)
+    const cols = stmt.columns()
+    out.grid.columns = cols.map((column) => column.name)
+    if (cols.length) {
+      const types: ColumnKind[] = cols.map((column) => (isNumericSqlType(column.type) ? 'number' : 'text'))
+      if (types.includes('number')) out.grid.columnTypes = types
+    }
     if (!out.grid.columns.length) {
       const { changes } = stmt.run()
       // sqlite3_changes() keeps the previous DML count across DDL.
       out.grid.affected = /^\s*(insert|delete|update|replace|with)\b/i.test(sql) ? Number(changes) : 0
     } else {
       for (const row of stmt.iterate()) {
+        if (signal?.aborted) throw new Error('任务已取消')
         out.push(row as unknown as unknown[])
         if (out.grid.truncated) break
       }
@@ -133,7 +174,7 @@ export class SQLite {
     return out.finish()
   }
 
-  async catalog(_database?: string, only?: string): Promise<Table[]> {
+  async catalog(_database?: string, only?: string, _useCache = false): Promise<Table[]> {
     const rows = this.db
       .prepare(
         `SELECT s.name, s.type, x.name AS col, x.type AS decl, x.pk,
@@ -167,10 +208,17 @@ export class SQLite {
     return [...tables.values()]
   }
 
+  invalidateMetadata(_schema?: string, _table?: string) {}
+
   async rows(sql: string, params: Cell[], strict = false): Promise<Grid> {
     const stmt = singleStatement(this.db, sql)
     const out = result(DISPLAY_ROWS, strict)
-    out.grid.columns = stmt.columns().map((c) => c.name)
+    const cols = stmt.columns()
+    out.grid.columns = cols.map((c) => c.name)
+    if (cols.length) {
+      const types: ColumnKind[] = cols.map((c) => (isNumericSqlType(c.type) ? 'number' : 'text'))
+      if (types.includes('number')) out.grid.columnTypes = types
+    }
     for (const row of stmt.iterate(...params)) {
       out.push(row as unknown as unknown[])
       if (out.grid.truncated) break
@@ -188,10 +236,32 @@ export class SQLite {
     if (params.length && Number(info.changes) !== 1) throw new Error('实际写入行数不符，请检查约束和触发器')
   }
 
+  async executeBatchInsert(table: string, columns: string[], rows: Cell[][]): Promise<void> {
+    if (!rows.length) return
+    const prefix = `INSERT OR ABORT INTO ${tableRef(this, table)} (${columns.map(quote).join(', ')}) VALUES `
+    const tuple = '(' + columns.map(() => '?').join(', ') + ')'
+    // SQLite default SQLITE_MAX_VARIABLE_NUMBER can be 999 on older builds; stay safely below 900.
+    const batches = batchInsertChunks(columns, rows, 200, 900, 512 * 1024)
+    for (const batch of batches) {
+      const sql = prefix + batch.map(() => tuple).join(', ')
+      const params: (string | number | bigint | null)[] = []
+      for (const row of batch) {
+        for (const value of row) {
+          params.push(typeof value === 'number' && Number.isSafeInteger(value) ? BigInt(value) : value)
+        }
+      }
+      const stmt = singleStatement(this.db, sql)
+      const info = stmt.run(...params)
+      if (Number(info.changes) !== batch.length) {
+        throw new Error('实际写入行数不符，请检查约束和触发器')
+      }
+    }
+  }
+
   async clear(sql: string) {
     return String(singleStatement(this.db, sql).run().changes)
   }
-  async identity() {
+  async identity(_force = false) {
     return this.path === ':memory:' ? this.instanceId : realpathSync.native(this.path)
   }
 
@@ -204,10 +274,18 @@ export class SQLite {
   }
 }
 
+const METADATA_TTL_MS = 30_000
+
 export class MySQL {
   readonly kind = 'mysql'
   private readonly connection: Connection
+  private readonly profile: Profile
+  private readonly pipe?: string
+  private readonly tlsOptions?: { ssl?: MysqlSslOptions; allowPublicKeyRetrieval?: boolean }
   private failure?: Error
+  private dbKnown = false
+  private serverUuid = ''
+  private metadataCache = new Map<string, { table: Table; at: number }>()
 
   constructor(
     profile: Profile,
@@ -217,6 +295,9 @@ export class MySQL {
       allowPublicKeyRetrieval?: boolean
     },
   ) {
+    this.profile = profile
+    this.pipe = pipe
+    this.tlsOptions = tlsOptions
     const ssl = tlsOptions
       ? tlsOptions.ssl
       : profile.tls
@@ -242,11 +323,60 @@ export class MySQL {
     })
     this.connection.on('error', (error) => {
       this.failure = error
+      this.invalidateMetadata()
     })
+  }
+
+  invalidateMetadata(schema?: string, table?: string) {
+    if (!schema) {
+      this.metadataCache.clear()
+      return
+    }
+    if (table) {
+      this.metadataCache.delete(schema + '\0' + table)
+      return
+    }
+    const prefix = schema + '\0'
+    for (const key of this.metadataCache.keys()) {
+      if (key.startsWith(prefix)) this.metadataCache.delete(key)
+    }
+  }
+
+  invalidateDatabase() {
+    this.dbKnown = false
+    this.metadataCache.clear()
   }
 
   async connect() {
     await this.connection.promise().ping()
+  }
+
+  async cancelQuery(): Promise<boolean> {
+    const threadId = this.connection.threadId
+    if (!threadId || !Number.isSafeInteger(threadId) || threadId <= 0) return false
+    const ssl = this.tlsOptions
+      ? this.tlsOptions.ssl
+      : this.profile.tls
+        ? { rejectUnauthorized: true, verifyIdentity: true }
+        : undefined
+    const ctrl = createConnection({
+      host: this.profile.host,
+      stream: this.pipe ? connectPipe({ path: this.pipe }) : undefined,
+      port: this.profile.port,
+      user: this.profile.user,
+      password: this.profile.password,
+      ssl,
+      allowPublicKeyRetrieval: this.tlsOptions?.allowPublicKeyRetrieval,
+      connectTimeout: 5_000,
+    })
+    try {
+      await ctrl.promise().query('KILL QUERY ' + threadId)
+      return true
+    } catch {
+      return false
+    } finally {
+      ctrl.destroy()
+    }
   }
 
   async *scan(sql: string) {
@@ -254,41 +384,66 @@ export class MySQL {
     const stream = this.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 })
     for await (const row of stream) yield (row as unknown[]).map(asCell)
   }
-  query(sql: string, forSync = false): Promise<Grid> {
+  query(sql: string, forSync = false, signal?: AbortSignal): Promise<Grid> {
     if (this.failure) return Promise.reject(this.failure)
+    if (signal?.aborted) return Promise.reject(new Error('任务已取消'))
     const out = result(forSync ? MAX_ROWS : DISPLAY_ROWS, forSync)
     return new Promise((resolve, reject) => {
       // Streaming avoids buffering entire unbounded SELECTs in the driver.
       let sets = 0
+      let settled = false
+      const done = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        signal?.removeEventListener('abort', onAbort)
+        fn()
+      }
+      const onAbort = () => {
+        void this.cancelQuery().finally(() => {
+          done(() => reject(new Error('任务已取消')))
+        })
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
       const q = this.connection.query({ sql, rowsAsArray: true, timeout: 60_000 })
       q.on('fields', (fields?: FieldPacket[]) => {
         if (!fields) return
-        if (++sets === 1) out.grid.columns = fields.map((field) => field.name)
-        else out.grid.truncated = true
+        if (++sets === 1) {
+          out.grid.columns = fields.map((field) => field.name)
+          out.grid.columnTypes = mysqlColumnTypes(fields)
+        } else out.grid.truncated = true
       })
       q.on('result', (row: unknown[] | ResultSetHeader) => {
         if (Array.isArray(row)) out.push(row)
         else if (!sets) out.grid.affected = row.affectedRows
       })
-      q.on('error', reject)
+      q.on('error', (error) => {
+        if (signal?.aborted) done(() => reject(new Error('任务已取消')))
+        else done(() => reject(error))
+      })
       q.on('end', () => {
-        try {
-          resolve(out.finish())
-        } catch (error) {
-          reject(error)
-        }
+        if (signal?.aborted) return done(() => reject(new Error('任务已取消')))
+        done(() => {
+          try {
+            resolve(out.finish())
+          } catch (error) {
+            reject(error)
+          }
+        })
       })
     })
   }
 
   selected = ''
-  async currentDatabase() {
+  async currentDatabase(force = false) {
+    if (!force && this.dbKnown) return this.selected
     const [rows] = await this.connection.promise().query<RowDataPacket[]>('SELECT DATABASE() AS db')
     this.selected = String(rows[0].db ?? '')
+    this.dbKnown = true
     return this.selected
   }
   async tables(database: string) {
     if (!database) throw Error('请先选择数据库')
+    this.invalidateMetadata(database)
     const [rows] = await this.connection.promise().execute<RowDataPacket[]>(
       `SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT
        FROM INFORMATION_SCHEMA.TABLES
@@ -308,21 +463,28 @@ export class MySQL {
     })
   }
   async databases() {
-    const current = await this.currentDatabase()
+    this.invalidateMetadata()
+    const current = await this.currentDatabase(true)
     const [rows] = await this.connection
       .promise()
       .query<RowDataPacket[]>({ sql: 'SHOW DATABASES', rowsAsArray: true })
     return rows.map((row) => ({ name: String(row[0]), type: 'database', active: row[0] === current }))
   }
   async select(database: string) {
-    if ((await this.currentDatabase()) === database) return
+    if (this.dbKnown && this.selected === database) return
+    if ((await this.currentDatabase(true)) === database) return
     await this.ensureReady()
     await this.connection.promise().query('USE ' + quote(database))
     this.selected = database
+    this.dbKnown = true
   }
-  async catalog(database?: string, only?: string): Promise<Table[]> {
-    const schema = database ?? (await this.currentDatabase())
+  async catalog(database?: string, only?: string, useCache = false): Promise<Table[]> {
+    const schema = database ?? (await this.currentDatabase(!useCache))
     if (!schema) return []
+    if (useCache && only !== undefined) {
+      const hit = this.metadataCache.get(schema + '\0' + only)
+      if (hit && Date.now() - hit.at < METADATA_TTL_MS) return [hit.table]
+    }
     const [rows] = await this.connection.promise().execute<RowDataPacket[]>(
       `
       SELECT t.TABLE_NAME, t.TABLE_TYPE, t.ENGINE, t.TABLE_COMMENT, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE,
@@ -361,6 +523,14 @@ export class MySQL {
         collation: r.COLLATION_NAME ?? '',
       })
     }
+    const now = Date.now()
+    if (only !== undefined && !tables.has(only)) {
+      this.metadataCache.delete(schema + '\0' + only)
+    } else {
+      for (const t of tables.values()) {
+        this.metadataCache.set(schema + '\0' + t.name, { table: t, at: now })
+      }
+    }
     return [...tables.values()]
   }
 
@@ -370,6 +540,7 @@ export class MySQL {
       .execute<RowDataPacket[][]>({ sql, rowsAsArray: true }, params)
     const out = result(DISPLAY_ROWS, strict)
     out.grid.columns = fields.map((f) => f.name)
+    out.grid.columnTypes = mysqlColumnTypes(fields)
     for (const row of rows) out.push(row)
     return out.finish()
   }
@@ -382,17 +553,44 @@ export class MySQL {
     } else await this.connection.promise().query(sql)
   }
 
+  async executeBatchInsert(table: string, columns: string[], rows: Cell[][]): Promise<void> {
+    if (!rows.length) return
+    const prefix = `INSERT INTO ${tableRef(this, table)} (${columns.map(quote).join(', ')}) VALUES `
+    const tuple = '(' + columns.map(() => '?').join(', ') + ')'
+    const batches = batchInsertChunks(columns, rows, 200, 30_000, 512 * 1024)
+    for (const batch of batches) {
+      const sql = prefix + batch.map(() => tuple).join(', ')
+      const params: Cell[] = []
+      for (const row of batch) {
+        for (const value of row) params.push(value)
+      }
+      const [info] = await this.connection.promise().execute<ResultSetHeader>(sql, params)
+      if (info.affectedRows !== batch.length) {
+        throw new Error('实际写入行数不符，请刷新后重试')
+      }
+      if (info.warningStatus) {
+        throw new Error('写入出现 MySQL 警告，已中止操作。请检查类型和字段长度')
+      }
+    }
+  }
+
   async clear(sql: string) {
     const [info] = await this.connection.promise().query<ResultSetHeader>(sql)
     if (info.warningStatus) throw Error('MySQL 清空表时出现警告，操作已中止')
     return String(info.affectedRows)
   }
-  async identity() {
+  async identity(force = false) {
+    if (!force && this.dbKnown && this.selected && this.serverUuid) {
+      return JSON.stringify([this.serverUuid, this.selected])
+    }
     const [rows] = await this.connection
       .promise()
       .query<RowDataPacket[]>('SELECT DATABASE() AS db, @@server_uuid AS serverId')
-    if (!rows[0].db) throw new Error('请先选择 MySQL 数据库')
-    return JSON.stringify([rows[0].serverId, rows[0].db])
+    this.selected = String(rows[0].db ?? '')
+    this.dbKnown = true
+    this.serverUuid = String(rows[0].serverId ?? '')
+    if (!this.selected) throw new Error('请先选择 MySQL 数据库')
+    return JSON.stringify([this.serverUuid, this.selected])
   }
 
   async ensureReady() {
@@ -403,6 +601,8 @@ export class MySQL {
   }
 
   async close() {
+    this.metadataCache.clear()
+    this.dbKnown = false
     this.connection.destroy()
   }
 }

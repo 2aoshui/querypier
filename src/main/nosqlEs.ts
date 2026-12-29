@@ -73,14 +73,17 @@ export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSess
       'Basic ' + Buffer.from(`${profile.user}:${profile.password ?? ''}`).toString('base64')
   }
 
-  async function request(method: string, path: string, body?: string) {
+  async function request(method: string, path: string, body?: string, callerSignal?: AbortSignal) {
     if (stop.signal.aborted) throw new Error('Elasticsearch 连接已关闭')
+    if (callerSignal?.aborted) throw new Error('任务已取消')
     if (!/^\/(?!\/)/.test(path) || /[\\#\s]/.test(path)) {
       throw new Error('只能填写以 / 开头的本集群路径，不能包含主机名或空白字符')
     }
     const url = new URL(path, base)
     if (url.origin !== base.origin) throw new Error('只能请求当前 Elasticsearch 集群')
-    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)])
+    const signals = [stop.signal, AbortSignal.timeout(15_000)]
+    if (callerSignal) signals.push(callerSignal)
+    const signal = AbortSignal.any(signals)
     try {
       // Keep the original host, HTTP Host header and TLS name even over an SSH pipe.
       const response = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -118,6 +121,7 @@ export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSess
       return method === 'HEAD' ? { status } : result
     } catch (error) {
       if (stop.signal.aborted) throw new Error('Elasticsearch 连接已关闭')
+      if (callerSignal?.aborted) throw new Error('任务已取消')
       if (signal.aborted) throw new Error('Elasticsearch 请求超时，写操作请检查执行结果')
       if (error instanceof TypeError && error.cause instanceof Error) {
         throw new Error(`Elasticsearch 连接失败 · ${error.cause.message}`)
@@ -131,7 +135,7 @@ export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSess
     throw new Error('此服务未返回 Elasticsearch 集群信息，请核对端口')
   }
   return {
-    async query(text: string) {
+    async query(text: string, signal?: AbortSignal) {
       const match = /^(GET|HEAD|POST|PUT|DELETE)\s+(\S+)(?:[ \t]*\r?\n([\s\S]*))?$/i.exec(text.trim())
       if (!match) throw new Error('首行请填写方法和路径，例如 GET /_search，下一行可填写 JSON')
       let method = match[1].toUpperCase()
@@ -152,7 +156,7 @@ export async function openEs(profile: Profile, pipe?: string): Promise<NoSqlSess
           method = 'POST'
         }
       }
-      return resultGrid(await request(method, path, body))
+      return resultGrid(await request(method, path, body, signal))
     },
     async objects() {
       const pattern = profile.database.trim()

@@ -353,6 +353,7 @@ export function Terminal({
         active={active}
         key={id + ':' + reconnectSeq}
         id={id}
+        termId={tabId}
         notify={notify}
         open={filesVisible}
         height={height}

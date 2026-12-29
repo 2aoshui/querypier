@@ -199,3 +199,105 @@ test('SSH 支持单连接多开独立终端窗口，关闭其一不影响其余�
   await p3
   assert.equal(shellCloses.length, 0)
 })
+
+test('双栏文件传输 · 同连接多终端隔离本地根目录、进度事件与关闭失效', async (t) => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { TransferManager } = await import('../src/main/ssh-transfers')
+  const base = await mkdtemp(join(tmpdir(), 'pier-transfer-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const dirA = join(base, 'dirA')
+  const dirB = join(base, 'dirB')
+  await mkdir(join(dirA, 'sub'), { recursive: true })
+  await mkdir(dirB, { recursive: true })
+  await writeFile(join(dirA, 'settings.ini'), 'content-A')
+  await writeFile(join(dirA, 'sub', 'nested.txt'), 'nested-A')
+  await writeFile(join(dirB, 'settings.ini'), 'content-B')
+
+  const uploads: { localPath: string; remotePath: string; body: string }[] = []
+  const downloads: { remotePath: string; localPath: string }[] = []
+  const fakeSession = {
+    async upload(localPath: string, remotePath: string) {
+      uploads.push({ localPath, remotePath, body: await readFile(localPath, 'utf8') })
+    },
+    async download(remotePath: string, localPath: string) {
+      downloads.push({ remotePath, localPath })
+    },
+  } as unknown as import('../src/main/ssh').SshSession
+
+  const picks = [dirA, dirB]
+  const manager = new TransferManager({
+    folder: async () => picks.shift(),
+    save: async () => undefined,
+    open: async () => [],
+  })
+
+  const listingA = await manager.list(fakeSession, undefined, 'term-A')
+  const listingB = await manager.list(fakeSession, undefined, 'term-B')
+  assert.ok(listingA?.rootId && listingB?.rootId && listingA.rootId !== listingB.rootId)
+
+  // Subdirectory listing under term-A uses dirA even after term-B picked dirB.
+  const subA = await manager.list(fakeSession, ['sub'], 'term-A', listingA.rootId)
+  assert.ok(subA?.files.some((f) => f.name === 'nested.txt'))
+
+  // Cross-terminal rootId is rejected.
+  await assert.rejects(manager.list(fakeSession, [], 'term-A', listingB.rootId), /失效|不属于/)
+
+  const events: import('../src/main/ssh-transfers').TransferProgress[] = []
+  const upReport = await manager.run(
+    fakeSession,
+    {
+      directory: '/srv',
+      direction: 'up',
+      names: ['settings.ini'],
+      local: [],
+      rootId: listingA.rootId,
+      termId: 'term-A',
+      taskId: 'task-A1',
+    },
+    (ev) => events.push(ev),
+  )
+  assert.equal(upReport?.taskId, 'task-A1')
+  assert.deepEqual(upReport?.saved, ['settings.ini'])
+  assert.equal(uploads.length, 1)
+  assert.equal(uploads[0].body, 'content-A')
+  assert.ok(events.every((e) => e.termId === 'term-A' && e.taskId === 'task-A1'))
+  assert.equal(events.at(-1)?.done, true)
+
+  // Download from term-B goes to dirB, not dirA.
+  await manager.run(
+    fakeSession,
+    {
+      directory: '/srv',
+      direction: 'down',
+      names: ['remote.ini'],
+      local: [],
+      rootId: listingB.rootId,
+      termId: 'term-B',
+      taskId: 'task-B1',
+    },
+    () => {},
+  )
+  assert.equal(downloads.length, 1)
+  assert.equal(downloads[0].localPath, join(listingB.path, 'remote.ini'))
+
+  // Closing term-A invalidates its rootId while term-B remains valid.
+  manager.releaseTerminal(fakeSession, 'term-A')
+  await assert.rejects(
+    manager.run(
+      fakeSession,
+      {
+        directory: '/srv',
+        direction: 'up',
+        names: ['settings.ini'],
+        local: [],
+        rootId: listingA.rootId,
+        termId: 'term-A',
+      },
+      () => {},
+    ),
+    /失效|不属于/,
+  )
+  const stillB = await manager.list(fakeSession, [], 'term-B', listingB.rootId)
+  assert.ok(stillB?.files.some((f) => f.name === 'settings.ini'))
+})

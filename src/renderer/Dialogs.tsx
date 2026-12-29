@@ -969,6 +969,13 @@ export function Transfer({
   const [busy, wait] = useState(false)
   const [err, report] = useState('')
   const [file, load] = useState<ImportData>()
+  const snapshotRef = useRef<string | undefined>(undefined)
+  snapshotRef.current = file?.snapshotId
+  useEffect(() => {
+    return () => {
+      if (snapshotRef.current) void window.pier.discardImport(snapshotRef.current).catch(() => {})
+    }
+  }, [])
   const [confirmed, confirm] = useState(false)
   const importing = mode === 'import'
   const mysql = source.kind === 'mysql'
@@ -1037,7 +1044,9 @@ export function Transfer({
     void perform(async () => {
       if (mode === 'import') {
         if (!file || !confirmed) return
-        const count = await window.pier.importRows(dbTarget(source), table, file)
+        const payload = file.snapshotId ? { snapshotId: file.snapshotId } : file
+        const count = await window.pier.importRows(dbTarget(source), table, payload)
+        snapshotRef.current = undefined
         notify('已向 ' + table + ' 导入 ' + count + ' 行')
         return close()
       }
@@ -1194,6 +1203,9 @@ export function Transfer({
                 perform(async () => {
                   const data = await window.pier.readImport()
                   if (data) {
+                    if (snapshotRef.current && snapshotRef.current !== data.snapshotId) {
+                      void window.pier.discardImport(snapshotRef.current).catch(() => {})
+                    }
                     clear()
                     load(data)
                   }
@@ -1206,7 +1218,7 @@ export function Transfer({
             {file ? (
               <>
                 <b>
-                  {file.file} · {file.rows.length} 行
+                  {file.file} · {file.totalRows ?? file.rows.length} 行
                 </b>
                 <div className="import-preview">
                   <table>

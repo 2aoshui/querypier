@@ -206,3 +206,75 @@ test('多表同步 · 后一张表违反约束或触发器修改前表时回滚�
   await dst.query('CREATE TRIGGER mutate AFTER INSERT ON sale BEGIN UPDATE stock SET v=2; END')
   await verifyRollback(/stock.*差异/)
 })
+
+test('多表同步 · 触发器删除/篡改目标独有行或改动零变更表时整批回滚，范围仅限选中表', async (t) => {
+  // 1. Trigger on b deletes target-only row id=2 from a.
+  {
+    const src = await database(t),
+      dst = await database(t)
+    for (const table of ['a', 'b']) {
+      await src.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await dst.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await src.query(`INSERT INTO ${table} VALUES(1, 'src')`)
+    }
+    await dst.query("INSERT INTO a VALUES(2, 'dst-only')")
+    await dst.query('CREATE TRIGGER del_only AFTER INSERT ON b BEGIN DELETE FROM a WHERE id=2; END')
+    const plan = await syncSql(src, dst, ['a', 'b'], 'data')
+    assert.ok(plan.details.some((d) => d.includes('保留目标独有 1 行')))
+    await assert.rejects(syncSql(src, dst, ['a', 'b'], 'data', plan.fingerprint), /a.*差异/)
+    assert.deepEqual((await dst.query('SELECT * FROM a ORDER BY id')).rows, [[2, 'dst-only']])
+    assert.deepEqual((await dst.query('SELECT * FROM b ORDER BY id')).rows, [])
+  }
+  // 2. Trigger on b mutates target-only row id=2 in a.
+  {
+    const src = await database(t),
+      dst = await database(t)
+    for (const table of ['a', 'b']) {
+      await src.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await dst.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await src.query(`INSERT INTO ${table} VALUES(1, 'src')`)
+    }
+    await dst.query("INSERT INTO a VALUES(2, 'dst-only')")
+    await dst.query("CREATE TRIGGER mod_only AFTER INSERT ON b BEGIN UPDATE a SET v='tampered' WHERE id=2; END")
+    const plan = await syncSql(src, dst, ['a', 'b'], 'data')
+    await assert.rejects(syncSql(src, dst, ['a', 'b'], 'data', plan.fingerprint), /a.*差异/)
+    assert.deepEqual((await dst.query('SELECT * FROM a ORDER BY id')).rows, [[2, 'dst-only']])
+  }
+  // 3. Trigger on b inserts unexpected row into zero-change selected table c.
+  {
+    const src = await database(t),
+      dst = await database(t)
+    for (const table of ['c', 'b']) {
+      await src.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await dst.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+    }
+    await src.query("INSERT INTO c VALUES(1, 'same')")
+    await dst.query("INSERT INTO c VALUES(1, 'same')")
+    await src.query("INSERT INTO b VALUES(1, 'new')")
+    await dst.query("CREATE TRIGGER extra_c AFTER INSERT ON b BEGIN INSERT INTO c VALUES(99, 'unexpected'); END")
+    const plan = await syncSql(src, dst, ['c', 'b'], 'data')
+    await assert.rejects(syncSql(src, dst, ['c', 'b'], 'data', plan.fingerprint), /c.*差异/)
+    assert.deepEqual((await dst.query('SELECT * FROM c ORDER BY id')).rows, [[1, 'same']])
+    assert.deepEqual((await dst.query('SELECT * FROM b ORDER BY id')).rows, [])
+  }
+  // 4. Trigger modifying an unselected audit table does not break selected-table sync; normal sync keeps target-only rows.
+  {
+    const src = await database(t),
+      dst = await database(t)
+    for (const table of ['a', 'b']) {
+      await src.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await dst.query(`CREATE TABLE ${table}(id INTEGER PRIMARY KEY, v TEXT)`)
+      await src.query(`INSERT INTO ${table} VALUES(1, 'src')`)
+    }
+    await dst.query('CREATE TABLE audit(id INTEGER PRIMARY KEY, note TEXT)')
+    await dst.query("INSERT INTO a VALUES(2, 'dst-only')")
+    await dst.query("CREATE TRIGGER log_b AFTER INSERT ON b BEGIN INSERT INTO audit VALUES(1, 'ok'); END")
+    const plan = await syncSql(src, dst, ['a', 'b'], 'data')
+    await syncSql(src, dst, ['a', 'b'], 'data', plan.fingerprint)
+    assert.deepEqual((await dst.query('SELECT * FROM a ORDER BY id')).rows, [
+      [1, 'src'],
+      [2, 'dst-only'],
+    ])
+    assert.deepEqual((await dst.query('SELECT * FROM audit')).rows, [[1, 'ok']])
+  }
+})

@@ -10,10 +10,10 @@ import { CommandStore, sendLine } from './ssh-commands'
 import { TransferManager } from './ssh-transfers'
 import { openSsh, type SshSession } from './ssh'
 import { createWorker } from './worker'
-import { parseImport, serializeExport } from './files'
+import { createFileWorker } from './file-client'
 import { AppUpdater } from './updater'
-import { calls, type Services, type ShellEvent, type UpdateState } from '../shared/api'
-import type { Profile } from '../shared/types'
+import { calls, type ImportData, type Services, type ShellEvent, type UpdateState } from '../shared/api'
+import type { Grid, Profile } from '../shared/types'
 
 app.setName('QueryPier')
 const isDev = process.argv.includes('--dev') && !app.isPackaged
@@ -47,6 +47,7 @@ function setup(win: BrowserWindow) {
   const commands = new CommandStore(dir, cipher)
   const groups = new Groups(dir)
   const data = createWorker(dir)
+  const fileWorker = createFileWorker()
   const shells = new Map<string, SshSession>()
   function shell(id: string) {
     const s = shells.get(id)
@@ -73,7 +74,7 @@ function setup(win: BrowserWindow) {
     for (const s of shells.values()) s.close()
     for (const link of tunnels.values()) link.close()
     void Promise.race([
-      data.stop().catch(() => {}),
+      Promise.allSettled([data.stop(), fileWorker.stop()]),
       new Promise<void>((resolve) => setTimeout(resolve, 2000)),
     ]).finally(() => {
       try {
@@ -148,11 +149,13 @@ function setup(win: BrowserWindow) {
       onData: (data, termId) => send({ id, termId, data }),
       onShellClose: (termId, reason) => {
         if (!test && shells.get(id) === client) {
+          transfers.releaseTerminal(client, termId)
           send({ id, termId, shellClosed: reason || '远程终端已退出' })
         }
       },
       onClose: (reason) => {
         if (!test && shells.get(id) === client) {
+          transfers.releaseSession(client)
           shells.delete(id)
           send({ id, closed: reason || 'SSH 已断开' })
         }
@@ -267,8 +270,10 @@ function setup(win: BrowserWindow) {
     async disconnect(id) {
       const s = shells.get(id)
       shells.delete(id)
-      if (s) s.close()
-      else
+      if (s) {
+        transfers.releaseSession(s)
+        s.close()
+      } else
         try {
           await data.call('disconnect', id)
         } finally {
@@ -296,23 +301,28 @@ function setup(win: BrowserWindow) {
     redisChange: (id, change) => data.call('redisChange', id, change),
     columns: (id, table) => data.call('columns', id, table),
     objects: (id) => data.call('objects', id),
-    query: (id, q) => data.call('query', id, q),
+    query: (id, q, taskId) => data.call('query', id, q, taskId),
+    cancelTask: (taskId) => data.call('cancelTask', taskId),
     sync: (id, target, table, mode, fingerprint) => data.call('sync', id, target, table, mode, fingerprint),
-    importRows: (id, table, grid) => data.call('importRows', id, table, grid),
+    async importRows(id, table, payload) {
+      if ('snapshotId' in payload && payload.snapshotId) {
+        const grid = await fileWorker.call<Grid>('getSnapshot', payload.snapshotId)
+        const count = await data.call<number>('importRows', id, table, grid)
+        void fileWorker.call('discardSnapshot', payload.snapshotId).catch(() => {})
+        return count
+      }
+      return data.call<number>('importRows', id, table, payload)
+    },
     async readImport() {
       const path = await choose('导入数据', ['csv', 'json'])
-      if (path)
-        return {
-          ...parseImport(await load(path, 16), extname(path).toLowerCase() === '.json' ? 'json' : 'csv'),
-          file: basename(path),
-        }
+      if (path) return fileWorker.call<ImportData>('parseImportFile', path, 16)
+    },
+    async discardImport(snapshotId) {
+      if (snapshotId) await fileWorker.call<void>('discardSnapshot', snapshotId)
     },
     async exportRows(grid, format) {
       const path = await destination('导出结果', 'result.' + format, [format])
-      if (path) {
-        await writeFile(path, serializeExport(grid, format), 'utf8')
-        return basename(path)
-      }
+      if (path) return fileWorker.call<string>('exportRowsFile', path, grid, format)
     },
     async readScript() {
       const path = await choose('打开查询文件', ['sql', 'txt', 'json'])
@@ -339,7 +349,10 @@ function setup(win: BrowserWindow) {
     },
     start: (id, cols, rows, termId) => shell(id).start(cols, rows, termId),
     async closeShell(id, termId) {
-      shells.get(id)?.closeShell(termId)
+      const s = shells.get(id)
+      if (!s) return
+      transfers.releaseTerminal(s, termId)
+      s.closeShell(termId)
     },
     list: (id, path) => shell(id).list(path),
     async quickCommands() {
@@ -357,11 +370,9 @@ function setup(win: BrowserWindow) {
     readRemote: (id, dir, name, tail) => shell(id).readRemote(dir, name, tail),
     saveRemote: (id, dir, name, text, version) => shell(id).saveRemote(dir, name, text, version),
     changeFile: (id, path, change) => shell(id).changeFile(path, change),
-    localFiles: (id, folder) => transfers.list(shell(id), folder),
+    localFiles: (id, folder, termId, rootId) => transfers.list(shell(id), folder, termId, rootId),
     transfer: (id, job) =>
-      transfers.run(shell(id), job, (current, total, name) =>
-        send({ id, progress: { current, total, name } }),
-      ),
+      transfers.run(shell(id), job, (progress) => send({ id, termId: progress.termId, progress })),
     async updateState() {
       return updater.getState()
     },
@@ -430,6 +441,7 @@ function setup(win: BrowserWindow) {
     for (const s of shells.values()) s.close()
     for (const link of tunnels.values()) link.close()
     void data.stop()
+    void fileWorker.stop()
   })
 }
 if (!app.requestSingleInstanceLock()) app.quit()

@@ -80,9 +80,12 @@ function serveFile(sftp: SFTPWrapper, files: Map<string, Buffer>, reads: string[
     sftp.handle(id, Buffer.from(path))
   })
   sftp.on('WRITE', (id, handle, offset, data) => {
-    const file = files.get(handle.toString())!
-    if (file.length !== offset) return sftp.status(id, STATUS_CODE.FAILURE)
-    files.set(handle.toString(), Buffer.concat([file, data]))
+    const path = handle.toString()
+    const file = files.get(path)!
+    const end = offset + data.length
+    const next = end > file.length ? Buffer.concat([file, Buffer.alloc(end - file.length)]) : Buffer.from(file)
+    data.copy(next, offset)
+    files.set(path, next)
     sftp.status(id, STATUS_CODE.OK)
   })
   sftp.on('READ', (id, handle, offset, length) => {

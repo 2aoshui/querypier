@@ -2,7 +2,12 @@ import { build } from 'esbuild'
 import { readFile } from 'node:fs/promises'
 
 await build({
-  entryPoints: { main: 'src/main/index.ts', preload: 'src/preload.ts', data: 'src/main/data.ts' },
+  entryPoints: {
+    main: 'src/main/index.ts',
+    preload: 'src/preload.ts',
+    data: 'src/main/data.ts',
+    'file-worker': 'src/main/file-worker.ts',
+  },
   outdir: 'dist',
   outExtension: { '.js': '.cjs' },
   bundle: true,
@@ -15,7 +20,7 @@ await build({
   logLevel: 'info',
 })
 
-for (const file of ['dist/main.cjs', 'dist/data.cjs', 'dist/preload.cjs']) {
+for (const file of ['dist/main.cjs', 'dist/data.cjs', 'dist/file-worker.cjs', 'dist/preload.cjs']) {
   const code = await readFile(file, 'utf8')
   for (const mod of ['ssh2', 'mysql2', 'redis', 'csv-parse', 'csv-stringify']) {
     if (code.includes(`require("${mod}")`) || code.includes(`require('${mod}')`)) {

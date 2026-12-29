@@ -34,10 +34,12 @@ export interface Profile {
 }
 
 export type Cell = string | number | null
+export type ColumnKind = 'number' | 'text'
 export type DbTarget = string | { id: string; database: string }
 export interface Grid {
   database?: string
   columns: string[]
+  columnTypes?: ColumnKind[]
   rows: Cell[][]
   affected?: number
   truncated?: boolean
@@ -119,6 +121,8 @@ export interface Browse {
   desc?: boolean
   search?: string
   field?: string
+  schemaOnly?: boolean
+  refresh?: boolean
 }
 export interface TablePage extends Grid {
   fields: Field[]
@@ -163,7 +167,7 @@ export interface RemoteFile {
   mtime: number
   mode?: number
 }
-export type DirectoryListing = { path: string; files: RemoteFile[] }
+export type DirectoryListing = { path: string; files: RemoteFile[]; rootId?: string }
 export type FileChange =
   | { op: 'mkdir'; name: string }
   | { op: 'rename'; file: RemoteFile; name: string }
@@ -179,8 +183,12 @@ export interface TransferRequest {
   direction: 'up' | 'down'
   names: string[]
   local?: string[]
+  rootId?: string
+  termId?: string
+  taskId?: string
 }
 export interface TransferReport {
+  taskId?: string
   saved: string[]
   errors: string[]
 }
@@ -208,4 +216,10 @@ export interface TableDetails {
   database: string
   engine: string
   error?: string
+}
+export type TaskPhase = 'queued' | 'running' | 'fetching' | 'cancelled' | 'uncertain'
+export interface CancelResult {
+  cancelled: boolean
+  phase: TaskPhase
+  note?: string
 }

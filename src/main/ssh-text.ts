@@ -5,6 +5,8 @@ import type { RemoteText } from '../shared/types'
 
 const maximum = 2 * 1024 * 1024
 const tailSize = 64 * 1024
+const chunkSize = 28 * 1024
+const maxInFlight = 6
 const conflict = '远程文件已变化，已停止保存。请先复制草稿，再重新加载。'
 const unsupported = '仅支持 UTF-8 文本文件，二进制或其他编码请下载查看。'
 const stat = (s: SFTPWrapper, path: string) => request<Stats>((done) => s.lstat(path, done))
@@ -15,6 +17,75 @@ function version(info: Stats, data: Buffer) {
     .update(data)
     .digest('hex')
 }
+
+export async function readChunks(
+  s: Pick<SFTPWrapper, 'read'>,
+  handle: Buffer,
+  data: Buffer,
+  start: number,
+  concurrency = maxInFlight,
+): Promise<void> {
+  if (!data.length) return
+  const chunks: { offset: number; length: number }[] = []
+  for (let offset = 0; offset < data.length; offset += chunkSize) {
+    chunks.push({ offset, length: Math.min(chunkSize, data.length - offset) })
+  }
+  let next = 0
+  let firstError: unknown
+  const workers = Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
+    while (!firstError) {
+      const idx = next++
+      if (idx >= chunks.length) return
+      const { offset, length } = chunks[idx]
+      let got = 0
+      try {
+        while (got < length && !firstError) {
+          const n = await request<number>((done) =>
+            s.read(handle, data, offset + got, length - got, start + offset + got, done),
+          )
+          if (!n) throw Error('读取时文件被截断，请重新加载')
+          got += n
+        }
+      } catch (error) {
+        if (!firstError) firstError = error
+        return
+      }
+    }
+  })
+  await Promise.all(workers)
+  if (firstError) throw firstError
+}
+
+export async function writeChunks(
+  s: Pick<SFTPWrapper, 'write'>,
+  handle: Buffer,
+  bytes: Buffer,
+  concurrency = maxInFlight,
+): Promise<void> {
+  if (!bytes.length) return
+  const chunks: { at: number; length: number }[] = []
+  for (let at = 0; at < bytes.length; at += chunkSize) {
+    chunks.push({ at, length: Math.min(chunkSize, bytes.length - at) })
+  }
+  let next = 0
+  let firstError: unknown
+  const workers = Array.from({ length: Math.min(concurrency, chunks.length) }, async () => {
+    while (!firstError) {
+      const idx = next++
+      if (idx >= chunks.length) return
+      const { at, length } = chunks[idx]
+      try {
+        await request<void>((done) => s.write(handle, bytes, at, length, at, done))
+      } catch (error) {
+        if (!firstError) firstError = error
+        return
+      }
+    }
+  })
+  await Promise.all(workers)
+  if (firstError) throw firstError
+}
+
 async function read(s: SFTPWrapper, path: string, tail: boolean) {
   const info = await stat(s, path)
   if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 0)
@@ -25,13 +96,7 @@ async function read(s: SFTPWrapper, path: string, tail: boolean) {
   const data = Buffer.alloc(info.size - start)
   const h = await request<Buffer>((done) => s.open(path, 'r', done))
   try {
-    let offset = 0
-    while (offset < data.length) {
-      const length = Math.min(32768, data.length - offset)
-      const n = await request<number>((done) => s.read(h, data, offset, length, start + offset, done))
-      if (!n) throw Error('读取时文件被截断，请重新加载')
-      offset += n
-    }
+    await readChunks(s, h, data, start)
   } finally {
     await finish(s, h)
   }
@@ -87,10 +152,7 @@ export function textOperations(client: Client) {
             let replaced = false
             try {
               try {
-                for (let at = 0; at < bytes.length; at += 32768) {
-                  const length = Math.min(bytes.length - at, 32768)
-                  await request<void>((done) => s.write(h, bytes, at, length, at, done))
-                }
+                await writeChunks(s, h, bytes)
               } finally {
                 await finish(s, h)
               }

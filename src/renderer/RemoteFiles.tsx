@@ -42,6 +42,7 @@ interface Props {
   cwd: string
   active: boolean
   id: string
+  termId: string
   open: boolean
   height: number
   toggle: () => void
@@ -51,7 +52,7 @@ interface Props {
 type Operation = { dir: string; change: FileChange }
 const dirs = (a: RemoteFile[]) => a.filter((f) => f.type === 'directory')
 
-export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fill }: Props) {
+export function RemoteFiles({ cwd, active, id, termId, open, height, toggle, notify, fill }: Props) {
   const openFile = useContext(RemoteEditorContext)
   const [editing, setEditing] = useState(false)
   const [remote, setRemote] = useState<DirectoryListing>()
@@ -77,6 +78,7 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
   })
   const [tree, showTree] = useState(true)
   const [local, setLocal] = useState<DirectoryListing>()
+  const [rootId, setRootId] = useState('')
   const [parts, setParts] = useState<string[]>([])
   const [selected, select] = useState<string[]>([])
   const [picked, pick] = useState<string[]>([])
@@ -88,6 +90,7 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
   const [errors, issues] = useState<string[]>([])
   const [operation, stage] = useState<Operation>()
   const still = useRef(false)
+  const activeTask = useRef('')
   const dual = !!local
   function cache(dir: DirectoryListing) {
     setTree((last) => new Map(last).set(dir.path, dirs(dir.files)))
@@ -142,15 +145,22 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
   useEffect(() => {
     still.current = true
     const unsubscribe = window.pier.onShell((e) => {
-      if (e.id === id && e.progress)
-        wait(e.progress.current + ' / ' + e.progress.total + ' · ' + e.progress.name)
+      if (e.id !== id || !e.progress) return
+      const targetTerm = e.progress.termId ?? e.termId
+      if (targetTerm !== termId) return
+      if (activeTask.current && e.progress.taskId !== activeTask.current) return
+      if (e.progress.done) {
+        if (!activeTask.current || activeTask.current === e.progress.taskId) wait('')
+        return
+      }
+      wait(e.progress.current + ' / ' + e.progress.total + ' · ' + e.progress.name)
     })
     void visit('.')
     return () => {
       still.current = false
       unsubscribe()
     }
-  }, [id])
+  }, [id, termId])
   useEffect(() => {
     if (!follow) {
       lastPath.current = ''
@@ -185,9 +195,10 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
   async function readLocal(next?: string[]) {
     wait('正在打开本地目录')
     try {
-      const data = await window.pier.localFiles(id, next)
+      const data = await window.pier.localFiles(id, next, termId, next ? rootId : undefined)
       if (data) {
         setLocal(data)
+        if (data.rootId) setRootId(data.rootId)
         setParts(next || [])
         pick([])
       }
@@ -199,13 +210,22 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
   }
   async function transfer(direction: 'up' | 'down', names: string[], dialog = false) {
     const upload = direction === 'up'
+    const taskId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${termId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    activeTask.current = taskId
     wait(upload ? '正在上传' : '正在下载')
     try {
+      const useDual = !dialog && dual
       const report = await window.pier.transfer(id, {
         direction,
         names,
         directory: path,
-        local: dialog || !dual ? undefined : parts,
+        local: useDual ? parts : undefined,
+        rootId: useDual ? rootId : undefined,
+        termId,
+        taskId,
       })
       if (!report || !still.current) return
       if (report.saved.length) {
@@ -225,7 +245,10 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
     } catch (e) {
       notify(message(e), true)
     } finally {
-      wait('')
+      if (activeTask.current === taskId) {
+        activeTask.current = ''
+        wait('')
+      }
     }
   }
   function star(target: string) {
@@ -401,7 +424,15 @@ export function RemoteFiles({ cwd, active, id, open, height, toggle, notify, fil
               title="双栏文件管理"
               className={dual ? 'tool-active' : ''}
               disabled={blocked}
-              onClick={() => (dual ? setLocal(undefined) : readLocal())}
+              onClick={() => {
+                if (dual) {
+                  setLocal(undefined)
+                  setRootId('')
+                  setParts([])
+                } else {
+                  void readLocal()
+                }
+              }}
             >
               <Columns2 />
               <span>双栏</span>

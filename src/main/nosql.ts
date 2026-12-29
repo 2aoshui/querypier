@@ -4,7 +4,7 @@ import { openEs } from './nosqlEs'
 import { openRedis } from './nosqlRedis'
 
 export interface NoSqlSession {
-  query(text: string): Promise<Grid>
+  query(text: string, signal?: AbortSignal): Promise<Grid>
   objects(): Promise<DbObject[]>
   redisEntry?(name: string): Promise<RedisEntry>
   redisChange?(change: RedisChange): Promise<void>

@@ -87,6 +87,7 @@ export interface Tab {
   objectType?: string
   auto?: boolean
   dirty?: boolean
+  running?: boolean
   detached?: boolean
   disconnected?: string
   reconnectSeq?: number

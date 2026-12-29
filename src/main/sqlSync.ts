@@ -12,7 +12,7 @@ import {
   type Table,
 } from './sqlDriver'
 
-type Pending = { plan: SyncPlan; execute(): Promise<void> }
+type Pending = { plan: SyncPlan; expectedDigest?: string; targetDigest?: string; execute(): Promise<void> }
 
 function primary(columns: Column[]) {
   return columns.filter((c) => c.pk).sort((a, b) => a.pk - b.pk)
@@ -123,6 +123,19 @@ function indexRows(rows: Cell[][], keys: number[]) {
   return indexed
 }
 
+function digestRows(rows: Map<string, Cell[]>) {
+  const hash = createHash('sha256')
+  const keys = [...rows.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  hash.update(String(keys.length) + '\n')
+  for (const key of keys) {
+    hash.update(key)
+    hash.update('\0')
+    hash.update(JSON.stringify(rows.get(key)))
+    hash.update('\n')
+  }
+  return hash.digest('hex')
+}
+
 async function dataPlan(
   src: Driver,
   dst: Driver,
@@ -159,6 +172,9 @@ async function dataPlan(
   const toRows = await read(dst)
   const from = indexRows(fromRows, keyIndexes)
   const to = indexRows(toRows, keyIndexes)
+  const targetDigest = digestRows(to)
+  const expectedMap = new Map([...to, ...from])
+  const expectedDigest = digestRows(expectedMap)
   const fingerprint = createHash('sha256')
     .update(metadata)
     .update(JSON.stringify([fromRows, toRows]))
@@ -184,20 +200,20 @@ async function dataPlan(
   const summary = `新增 ${inserts.length} 行 · 更新 ${updates.length} 行 · 保留目标独有 ${kept} 行`
   return {
     plan: { summary, details, changes, fingerprint },
+    expectedDigest,
+    targetDigest,
     async execute() {
       if (!changes) return
-      const insert = insertSql(dst, table, names)
       const set = values.map((i) => quote(names[i]) + ' = ?').join(', ')
       const where = keys.map((k) => quote(k.name) + ' = ?').join(' AND ')
       const update = `UPDATE${dst.kind === 'sqlite' ? ' OR ABORT' : ''} ${tableRef(dst, table)} SET ${set} WHERE ${where}`
-      for (const row of inserts) await dst.execute(insert, row)
+      if (inserts.length) await dst.executeBatchInsert(table, names, inserts)
       for (const row of updates) await dst.execute(update, row)
       // Reject lossy conversion, implicit defaults or unexpected trigger effects.
       const actual = indexRows(await read(dst), keyIndexes)
-      const expected = new Map([...to, ...from])
       if (
-        actual.size !== expected.size ||
-        [...expected].some(([key, row]) => JSON.stringify(actual.get(key)) !== JSON.stringify(row))
+        actual.size !== expectedMap.size ||
+        [...expectedMap].some(([key, row]) => JSON.stringify(actual.get(key)) !== JSON.stringify(row))
       ) {
         throw new Error('写入后校验失败，请检查类型转换、约束或触发器')
       }
@@ -250,6 +266,7 @@ export async function syncBatch(
   const [a, b] = await Promise.all([src.catalog(), dst.catalog()])
   const catalogs = { source: new Map(a.map((t) => [t.name, t])), target: new Map(b.map((t) => [t.name, t])) }
   const previews: SyncPlan[] = []
+  const expectedDigests: (string | undefined)[] = []
   async function inspect(table: string, action: (item: Pending) => Promise<void>) {
     try {
       await action(await makePlan(src, dst, table, mode, apply, identities, catalogs))
@@ -260,6 +277,7 @@ export async function syncBatch(
   for (const table of tables)
     await inspect(table, async (item) => {
       previews.push(item.plan)
+      expectedDigests.push(item.expectedDigest)
     })
   const changed = previews.filter((p) => p.changes).length
   const changes = previews.reduce((n, p) => n + p.changes, 0)
@@ -287,12 +305,18 @@ export async function syncBatch(
       await item.execute()
     })
   }
-  // A later trigger may have changed a row written earlier in the same transaction.
+  // A later trigger may have deleted/mutated a target-only row, inserted an unexpected row,
+  // or changed a row in an earlier or zero-change table within the same transaction.
   if (mode === 'data' && changes) {
-    for (const table of tables)
+    for (const [i, table] of tables.entries()) {
+      const expected = expectedDigests[i]
+      if (!expected) continue
       await inspect(table, async (item) => {
-        if (item.plan.changes) throw Error('批量写入后仍有差异，请检查数据变更或关联触发器')
+        if (item.targetDigest !== expected) {
+          throw Error('批量写入后目标结果与预期存在差异，请检查数据变更或关联触发器')
+        }
       })
+    }
   }
   return combined
 }

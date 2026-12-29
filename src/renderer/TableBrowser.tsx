@@ -30,6 +30,7 @@ import './design.css'
 import { Transfer } from './Dialogs'
 import { RowDialog, type Edit } from './RowDialog'
 import { CellDisplay, ExportMenu } from './Result'
+import { useVirtualRows } from './useVirtualRows'
 
 interface Props {
   request?: import('./model').TableRequest
@@ -75,22 +76,25 @@ export function TableBrowser({
   const [edit, open] = useState<Edit>()
   const [action, transfer] = useState<'data' | 'schema' | 'import'>()
   const seq = useRef(0)
+  const rowsLoaded = useRef(false)
   const [previous, setPrevious] = useState<number[]>([])
   const scroller = useRef<HTMLDivElement>(null)
   const id = profile.id
   const current = active !== undefined ? page?.rows[active] : undefined
   const canWrite = page && !page.readonly && !busy
   const canEdit = canWrite && !!current && !page.fields.some((f, i) => f.pk && current[i] === null)
-  async function load(next: Browse, history = previous) {
-    const request = ++seq.current
+  const win = useVirtualRows(scroller, !schema ? page?.rows.length || 0 : 0, 30, 80, 12)
+  async function load(next: Browse, history = previous, schemaOnly = false) {
+    const reqId = ++seq.current
     wait(true)
     report('')
     select(undefined)
     try {
-      const data = await window.pier.browse(dbTarget(profile), next)
-      if (request !== seq.current) return
-      if (!data.rows.length && next.offset > 0) return void load({ ...next, offset: 0 })
-      setPrevious(next.offset ? history : [])
+      const data = await window.pier.browse(dbTarget(profile), schemaOnly ? { ...next, schemaOnly: true } : next)
+      if (reqId !== seq.current) return
+      if (!schemaOnly && !data.rows.length && next.offset > 0) return void load({ ...next, offset: 0 })
+      rowsLoaded.current = !schemaOnly
+      setPrevious(next.offset && !schemaOnly ? history : [])
       show(data)
       if (profile.kind === 'mysql')
         remember({
@@ -101,30 +105,47 @@ export function TableBrowser({
             type: c.type,
             primary: c.pk > 0,
             ...(c.pk ? { primaryOrder: c.pk } : {}),
+            ...(c.comment ? { comment: c.comment } : {}),
           })),
         })
-      update(next)
-      if (scroller.current) scroller.current.scrollTop = 0
+      if (!schemaOnly) {
+        update(next)
+        if (scroller.current) scroller.current.scrollTop = 0
+      }
     } catch (e) {
-      if (request === seq.current) {
+      if (reqId === seq.current) {
         report(message(e))
+        if (!schemaOnly) rowsLoaded.current = false
         show(undefined)
       }
     } finally {
-      if (request === seq.current) wait(false)
+      if (reqId === seq.current) wait(false)
     }
   }
   useEffect(() => {
-    void load(options)
+    const wantSchemaOnly = !!request && request.view !== '数据'
+    rowsLoaded.current = false
+    void load(options, [], wantSchemaOnly)
     return () => {
       seq.current++
     }
   }, [id, table, revision])
   useEffect(() => {
     if (!request) return
-    toggle(request.view !== '数据')
+    const wantSchema = request.view !== '数据'
+    toggle(wantSchema)
+    if (wantSchema && (!page || error)) void load(options, previous, true)
+    else if (!wantSchema && !rowsLoaded.current) void load(options)
     if (request.transfer) transfer(request.transfer)
   }, [request])
+  function switchView(toSchema: boolean) {
+    toggle(toSchema)
+    if (toSchema) {
+      if (!page || error) void load(options, previous, true)
+    } else if (!rowsLoaded.current || error) {
+      void load(options)
+    }
+  }
   function apply() {
     void load({ ...options, offset: 0, search: filter, field })
   }
@@ -133,18 +154,19 @@ export function TableBrowser({
     hide([])
     search('')
     choose('')
-    void load({ table, offset: 0, limit: options.limit, desc: defaults.desc })
+    void load({ table, offset: 0, limit: options.limit, desc: defaults.desc }, [], schema)
   }
   const original = objects.find((o) => o.name === table)
   const next = page?.rows.length || 0
+  const visibleColCount = (page ? page.fields.filter((f) => !hidden.includes(f.name)).length : 0) + 1
   return (
     <section className="table-view" aria-label={'数据表 ' + table}>
       <div className="toolbar view-tabs">
-        <button className={!schema ? 'picked' : ''} onClick={() => toggle(false)}>
+        <button className={!schema ? 'picked' : ''} onClick={() => switchView(false)}>
           <Table2 />
           数据
         </button>
-        <button className={schema ? 'picked' : ''} onClick={() => toggle(true)}>
+        <button className={schema ? 'picked' : ''} onClick={() => switchView(true)}>
           <Columns3 />
           结构
         </button>
@@ -156,7 +178,7 @@ export function TableBrowser({
         <button
           disabled={busy}
           onClick={() => {
-            void load(options)
+            void load({ ...options, refresh: true }, previous, schema)
             void refresh(id, profile.database)
           }}
         >
@@ -325,30 +347,43 @@ export function TableBrowser({
                 </tr>
               </thead>
               <tbody>
-                {page.rows.map((row, i) => (
-                  <tr key={i} onClick={() => select(i)} className={i === active ? 'active-row' : ''}>
-                    <td className="ordinal">{options.offset + i + 1}</td>
-                    {row.map((value, j) =>
-                      hidden.includes(page.columns[j]) ? null : (
-                        <td
-                          key={j}
-                          title={String(value)}
-                          onDoubleClick={() => {
-                            if (canWrite && !page.fields.some((f, k) => f.pk && row[k] === null))
-                              open({ op: 'update', original: row, focus: j })
-                            else
-                              void navigator.clipboard
-                                .writeText(value == null ? '' : String(value))
-                                .then(() => notify('已复制'))
-                                .catch((e) => notify(message(e), true))
-                          }}
-                        >
-                          <CellDisplay value={value} name={page.columns[j]} />
-                        </td>
-                      ),
-                    )}
+                {win.topPad > 0 && (
+                  <tr aria-hidden="true" className="virtual-spacer">
+                    <td colSpan={visibleColCount} style={{ height: win.topPad, padding: 0, border: 0 }} />
                   </tr>
-                ))}
+                )}
+                {page.rows.slice(win.start, win.end).map((row, offset) => {
+                  const i = win.start + offset
+                  return (
+                    <tr key={i} onClick={() => select(i)} className={i === active ? 'active-row' : ''}>
+                      <td className="ordinal">{options.offset + i + 1}</td>
+                      {row.map((value, j) =>
+                        hidden.includes(page.columns[j]) ? null : (
+                          <td
+                            key={j}
+                            title={String(value)}
+                            onDoubleClick={() => {
+                              if (canWrite && !page.fields.some((f, k) => f.pk && row[k] === null))
+                                open({ op: 'update', original: row, focus: j })
+                              else
+                                void navigator.clipboard
+                                  .writeText(value == null ? '' : String(value))
+                                  .then(() => notify('已复制'))
+                                  .catch((e) => notify(message(e), true))
+                            }}
+                          >
+                            <CellDisplay value={value} name={page.columns[j]} />
+                          </td>
+                        ),
+                      )}
+                    </tr>
+                  )
+                })}
+                {win.bottomPad > 0 && (
+                  <tr aria-hidden="true" className="virtual-spacer">
+                    <td colSpan={visibleColCount} style={{ height: win.bottomPad, padding: 0, border: 0 }} />
+                  </tr>
+                )}
               </tbody>
             </table>
             {!next && (

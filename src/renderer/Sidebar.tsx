@@ -110,12 +110,8 @@ function Node({
   open: (query?: boolean) => void
 }) {
   const menu = useContext(ObjectContext)
-  const pending = useRef<number | undefined>(undefined)
-  useEffect(() => () => clearTimeout(pending.current), [])
   function pick(clicks: number) {
-    clearTimeout(pending.current)
-    if (!isSql(p) || !clicks) return open()
-    if (clicks === 1) pending.current = window.setTimeout(() => open(), 240)
+    if (!isSql(p) || clicks <= 1) open()
   }
   const [expanded, expand] = useState(false)
   const read = useContext(ColumnContext)
@@ -132,7 +128,6 @@ function Node({
     <>
       <div
         onContextMenu={(e) => {
-          clearTimeout(pending.current)
           menu(e, p, o)
         }}
         className={'tree-row object ' + (selected ? 'selected' : '')}
@@ -148,10 +143,7 @@ function Node({
           className="link"
           onClick={(e) => pick(e.detail)}
           onDoubleClick={() => {
-            if (isSql(p)) {
-              clearTimeout(pending.current)
-              open(true)
-            }
+            if (isSql(p)) open(true)
           }}
           title={o.comment ? o.name + '\n' + o.comment : o.name}
         >

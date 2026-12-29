@@ -52,7 +52,8 @@ import './style.css'
 import './dialog.css'
 import './features.css'
 import { TabStrip } from './TabStrip'
-import { TabActions, type TabAction } from './TabActions'
+import { ConnectionActionModal, TabActions, type TabAction } from './TabActions'
+import { resolveDisconnectTabs } from './drafts'
 import './menus.css'
 import { Settings as Gear } from 'lucide-react'
 import { Settings, usePreferences } from './Settings'
@@ -245,7 +246,9 @@ function App() {
     }
     setTabs((a) => [...a, tab])
     select(tab.id)
+    return tab.id
   }
+  const lastSingleOpen = useRef<{ key: string; tabId: string; at: number } | undefined>(undefined)
   async function openNewTerminal(profile: Profile) {
     if (profile.kind !== 'ssh' || busy.includes(profile.id)) return
     const gate = gatewayFor(profile, profiles)
@@ -289,6 +292,12 @@ function App() {
     field?: string,
   ) {
     if (busy.includes(profile.id)) return
+    const objKey = obj ? `${profile.id}::${profile.database}::${obj.name}` : ''
+    if (query && objKey && lastSingleOpen.current?.key === objKey && Date.now() - lastSingleOpen.current.at < 450) {
+      const transientId = lastSingleOpen.current.tabId
+      lastSingleOpen.current = undefined
+      setTabs((list) => list.filter((t) => t.id !== transientId))
+    }
     const existing =
       !query &&
       tabs.find(
@@ -298,6 +307,7 @@ function App() {
           (!obj || (t.objectType && obj.name === t.object && t.profile.database === profile.database)),
       )
     if (existing) {
+      lastSingleOpen.current = undefined
       if (request) setTabs((list) => list.map((t) => (t.id === existing.id ? { ...t, request } : t)))
       select(existing.id)
       if (existing.profile.kind === 'ssh' && existing.disconnected) void reconnectSsh(existing)
@@ -313,12 +323,17 @@ function App() {
     try {
       await ensure(profile)
       if (query && obj && profile.kind === 'mysql') obj = await readColumns(profile, obj.name)
-      append(profile, obj, false, request, query, field)
+      const createdId = append(profile, obj, false, request, query, field)
+      if (!query && objKey && !request) {
+        lastSingleOpen.current = { key: objKey, tabId: createdId, at: Date.now() }
+      } else {
+        lastSingleOpen.current = undefined
+      }
     } catch (e) {
       notify(message(e), true)
     }
   }
-  function clear(id: string, interrupted = false, reason?: string) {
+  function clear(id: string, interrupted = false, reason?: string, keepDrafts = interrupted) {
     schemas.clear(id)
     update((a) => a.filter((k) => k !== id))
     catalog((a) => {
@@ -327,25 +342,17 @@ function App() {
       for (const key of Object.keys(next)) if (key.startsWith(id + '::')) delete next[key]
       return next
     })
-    setTabs((a) =>
-      a.flatMap((t) => {
-        if (t.profile.id !== id || t.detached) return [t]
-        if (interrupted && t.profile.kind === 'ssh')
-          return [{ ...t, disconnected: reason || 'SSH 连接已断开' }]
-        if (interrupted && t.dirty) return [{ ...t, detached: true, auto: false }]
-        return []
-      }),
-    )
+    setTabs((a) => resolveDisconnectTabs(a, id, { interrupted, reason, keepDrafts }))
   }
-  async function disconnect(id: string) {
+  async function disconnect(id: string, keepDrafts = false) {
     await pier.disconnect(id)
-    clear(id)
+    clear(id, false, undefined, keepDrafts)
   }
   async function closeShell(tab: Tab) {
     await pier.closeShell(tab.profile.id, tab.id).catch(() => {})
   }
   function closeTab(t: Tab, discard = false) {
-    if (t.dirty && !discard) {
+    if ((t.dirty || t.running) && !discard) {
       select(t.id)
       return setClosing(t.id)
     }
@@ -768,6 +775,9 @@ function App() {
                     markDirty={(value) =>
                       setTabs((a) => a.map((tab) => (tab.id === t.id ? { ...tab, dirty: value } : tab)))
                     }
+                    markRunning={(value) =>
+                      setTabs((a) => a.map((tab) => (tab.id === t.id ? { ...tab, running: value } : tab)))
+                    }
                     openScript={(code) => {
                       const copy: Tab = {
                         id: crypto.randomUUID(),
@@ -885,43 +895,24 @@ function App() {
             close={() => open(undefined)}
           />
         ) : (
-          <Modal
-            title={dialog.type === 'delete' ? '删除连接' : '断开连接'}
+          <ConnectionActionModal
+            type={dialog.type === 'delete' ? 'delete' : 'disconnect'}
+            profile={dialog.p}
+            isOnline={online.includes(dialog.p.id)}
+            unsaved={tabs.filter((t) => !t.detached && t.profile.id === dialog.p.id && t.dirty)}
+            savers={savers.current}
+            onProceed={async (keepDrafts) => {
+              if (dialog.type === 'delete') {
+                if (online.includes(dialog.p.id)) await disconnect(dialog.p.id, keepDrafts)
+                else clear(dialog.p.id, false, undefined, keepDrafts)
+                await pier.remove(dialog.p.id)
+                await reload()
+              } else {
+                await disconnect(dialog.p.id, keepDrafts)
+              }
+            }}
             close={() => open(undefined)}
-            small
-          >
-            <p>
-              {dialog.type === 'delete'
-                ? online.includes(dialog.p.id)
-                  ? '删除「' +
-                    dialog.p.name +
-                    '」将先断开当前连接并关闭相关标签，数据库文件和远端数据会保留。'
-                  : '删除「' + dialog.p.name + '」的本地连接配置？数据库文件和远端数据会保留。'
-                : '断开「' + dialog.p.name + '」并关闭相关标签？未保存的编辑内容会丢失。'}
-            </p>
-            <footer>
-              <div className="grow" />
-              <button onClick={() => open(undefined)}>取消</button>
-              <button
-                className="primary"
-                onClick={async () => {
-                  try {
-                    if (dialog.type === 'delete') {
-                      if (online.includes(dialog.p.id)) await disconnect(dialog.p.id)
-                      await pier.remove(dialog.p.id)
-                      await reload()
-                    } else await disconnect(dialog.p.id)
-                  } catch (e) {
-                    notify(message(e), true)
-                  }
-                  open(undefined)
-                }}
-              >
-                <Check />
-                确认
-              </button>
-            </footer>
-          </Modal>
+          />
         ))}
       <TabActions
         wrap={wrap}

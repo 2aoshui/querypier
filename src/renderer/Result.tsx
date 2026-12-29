@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import {
   Table2,
   Search,
@@ -17,7 +17,9 @@ import {
   LoaderCircle,
 } from 'lucide-react'
 import type { Cell, Grid } from '../shared/types'
+import { compareCells } from '../shared/sort'
 import { message, type Notify } from './model'
+import { useVirtualRows } from './useVirtualRows'
 
 const states = new Map([
   ['已完成', 'ok'],
@@ -72,7 +74,7 @@ export function ExportMenu({ grid, notify, label = '导出' }: { grid: Grid; not
   )
 }
 
-export function Result({
+export const Result = memo(function Result({
   initialSize = 50,
   result,
   busy,
@@ -91,29 +93,25 @@ export function Result({
   const [sort, setSort] = useState<{ index: number; up: boolean }>()
   const [page, setPage] = useState(0)
   const [size, setSize] = useState(initialSize)
+  const scroller = useRef<HTMLDivElement>(null)
   const matches = useMemo(() => {
     let rows = result?.rows || []
-    if (search)
-      rows = rows.filter((row) =>
-        row.some((cell) => String(cell).toLowerCase().includes(search.toLowerCase())),
-      )
+    if (search) {
+      const needle = search.toLowerCase()
+      rows = rows.filter((row) => row.some((cell) => String(cell).toLowerCase().includes(needle)))
+    }
     if (sort) {
       const { index, up } = sort
-      rows = [...rows].sort((a, b) => {
-        const l = a[index],
-          r = b[index]
-        return (
-          (up ? 1 : -1) *
-          (typeof l === 'number' && typeof r === 'number'
-            ? l - r
-            : String(l).localeCompare(String(r), 'zh-CN', { numeric: true }))
-        )
-      })
+      const colKind = result?.columnTypes?.[index]
+      rows = [...rows].sort((a, b) => (up ? 1 : -1) * compareCells(a[index], b[index], colKind))
     }
     return rows
   }, [result, search, sort])
   const grid = !!result?.columns.length
   const start = page * size
+  const pageRows = useMemo(() => matches.slice(start, start + size), [matches, start, size])
+  const win = useVirtualRows(scroller, pageRows.length, 30, 80, 12)
+  const colSpan = (result?.columns.length || 0) + 1
   const copy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text)
@@ -184,7 +182,7 @@ export function Result({
         </div>
       ) : (
         <>
-          <div className="grid-scroll">
+          <div className="grid-scroll" ref={scroller}>
             <table>
               <thead>
                 <tr>
@@ -206,19 +204,32 @@ export function Result({
                 </tr>
               </thead>
               <tbody>
-                {matches.slice(start, start + size).map((row, i) => (
-                  <tr key={i}>
-                    <td className="ordinal">{start + i + 1}</td>
-                    {row.map((cell, j) => {
-                      const str = String(cell)
-                      return (
-                        <td key={j} title={str} onDoubleClick={() => copy(cell == null ? '' : str)}>
-                          <CellDisplay value={cell} name={result.columns[j]} />
-                        </td>
-                      )
-                    })}
+                {win.topPad > 0 && (
+                  <tr aria-hidden="true" className="virtual-spacer">
+                    <td colSpan={colSpan} style={{ height: win.topPad, padding: 0, border: 0 }} />
                   </tr>
-                ))}
+                )}
+                {pageRows.slice(win.start, win.end).map((row, offset) => {
+                  const i = win.start + offset
+                  return (
+                    <tr key={start + i}>
+                      <td className="ordinal">{start + i + 1}</td>
+                      {row.map((cell, j) => {
+                        const str = String(cell)
+                        return (
+                          <td key={j} title={str} onDoubleClick={() => copy(cell == null ? '' : str)}>
+                            <CellDisplay value={cell} name={result.columns[j]} />
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  )
+                })}
+                {win.bottomPad > 0 && (
+                  <tr aria-hidden="true" className="virtual-spacer">
+                    <td colSpan={colSpan} style={{ height: win.bottomPad, padding: 0, border: 0 }} />
+                  </tr>
+                )}
               </tbody>
             </table>
             {!matches.length && <div className="empty">没有匹配的记录</div>}
@@ -236,6 +247,7 @@ export function Result({
               onChange={(e) => {
                 setPage(0)
                 setSize(Number(e.target.value))
+                if (scroller.current) scroller.current.scrollTop = 0
               }}
             >
               {[20, 50, 100, 200, 500].map((n) => (
@@ -263,4 +275,4 @@ export function Result({
       )}
     </section>
   )
-}
+})
