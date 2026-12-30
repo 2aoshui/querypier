@@ -73,9 +73,16 @@
 .tree button.group[aria-expanded='false'] svg:nth-child(2) {
   color: var(--muted);
 }
-.tree button.group.over {
+.tree button.group[data-drop='move'] {
   background: var(--focus);
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tree .profile[data-drop='before'] {
+  box-shadow: inset 0 2px var(--accent);
+}
+.tree .profile[data-drop='after'],
+.tree button.group[data-drop='before'] {
+  box-shadow: inset 0 -2px var(--accent);
 }
 .group-entry {
   position: relative;

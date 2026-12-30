@@ -13,7 +13,7 @@ function parents(path: string) {
   const parts = path.split('/')
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'))
 }
-type Layout = { paths: string[]; assignments: Record<string, string> }
+type Layout = { paths: string[]; assignments: Record<string, string>; order?: string[] }
 
 // Keep the tree independent of credentials, including the locations of the built-in samples.
 export class Groups {
@@ -25,15 +25,38 @@ export class Groups {
       ? JSON.parse(readFileSync(this.path, 'utf8'))
       : { paths: [], assignments: {} }
     if (!Array.isArray(this.tree.paths) || !this.tree.assignments) throw Error('连接分组配置无效')
+    if (!Array.isArray(this.tree.order)) delete this.tree.order
   }
   display(profiles: Profile[]) {
-    return profiles.map((p) => ({ ...p, group: this.tree.assignments[p.id] || p.group || '我的连接' }))
+    const list = profiles.map((p) => ({ ...p, group: this.tree.assignments[p.id] || p.group || '我的连接' }))
+    const { order } = this.tree
+    if (!order?.length) return list
+    const rank = new Map(order.map((id, i) => [id, i]))
+    return list.sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
   }
   paths(profiles: Profile[]) {
     return [...new Set([...this.tree.paths, ...this.display(profiles).map((p) => p.group)].flatMap(parents))]
   }
   change(profiles: Profile[], action: GroupChange) {
     const list = this.display(profiles)
+    if (action.op === 'reorder') {
+      const source = list.find((p) => p.id === action.id)
+      const target = list.find((p) => p.id === action.targetId)
+      if (!source || !target) throw Error('找不到该连接')
+      if (source.group !== target.group) throw Error('只能在同一分组内调整顺序')
+      if (action.position !== 'before' && action.position !== 'after') throw Error('无效的插入位置')
+      if (source === target) return
+      const ids = list.filter((p) => p.group === source.group).map((p) => p.id)
+      const from = ids.indexOf(source.id)
+      ids.splice(from, 1)
+      const to = ids.indexOf(target.id) + (action.position === 'after' ? 1 : 0)
+      if (from === to) return
+      ids.splice(to, 0, source.id)
+      // Only replace this group's slots in the flat list shared with the home screen.
+      let i = 0
+      const order = list.map((p) => (p.group === source.group ? ids[i++] : p.id))
+      return this.write({ ...this.tree, order })
+    }
     let paths = this.paths(profiles)
     const assignments = Object.fromEntries(list.map((p) => [p.id, p.group]))
     if (action.op === 'move') {
@@ -58,6 +81,7 @@ export class Groups {
       }
     }
     this.write({
+      ...this.tree,
       paths: [...new Set([...paths, ...Object.values(assignments)].flatMap(parents))],
       assignments,
     })
@@ -77,8 +101,9 @@ export class Groups {
         paths = paths.filter((n) => !belongs(n, '未分组'))
       }
     }
-    if (!hadAssignment && paths === this.tree.paths) return
-    this.write({ paths, assignments })
+    const order = remaining ? this.tree.order?.filter((key) => key !== id) : this.tree.order
+    if (!hadAssignment && paths === this.tree.paths && order?.length === this.tree.order?.length) return
+    this.write({ paths, assignments, order })
   }
   private write(next: Layout) {
     writeFileSync(this.path + '.tmp', JSON.stringify(next, null, 2), { mode: 0o600 })

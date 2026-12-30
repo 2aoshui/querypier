@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Groups } from '../src/main/groups'
+import { ProfileStore } from '../src/main/store'
 import { CommandStore, sendLine } from '../src/main/ssh-commands'
 import { samples } from '../src/main/demo'
 
@@ -22,6 +23,50 @@ test('分组 · 保留空目录、嵌套路径与连接，跨重启后可继续�
   assert.equal(restored.display(samples)[0].group, '未分组')
   assert.equal(restored.display(samples)[1].group, '本地示例')
   assert.equal(samples[0].group, '本地示例')
+})
+test('分组 · 兼容旧配置，组内上下拖动不改变其他分组的连接位置', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pier-groups-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const legacy = { paths: ['MySQL', 'SSH'], assignments: { X: 'SSH', Y: 'SSH' } }
+  writeFileSync(join(dir, 'connection-groups.json'), JSON.stringify(legacy))
+  const original = ['A', 'X', 'B', 'Y', 'C', 'Local']
+  const profiles = original.map((id) => ({ ...samples[0], id, name: id, group: 'MySQL' }))
+  const ids = (layout: Groups) => layout.display(profiles).map((p) => p.id)
+  const layout = new Groups(dir)
+  assert.deepEqual(ids(layout), original)
+  layout.change(profiles, { op: 'reorder', id: 'Local', targetId: 'A', position: 'before' })
+  const restored = new Groups(dir)
+  assert.deepEqual(ids(restored), ['Local', 'X', 'A', 'Y', 'B', 'C'])
+  restored.change(profiles, { op: 'reorder', id: 'Local', targetId: 'B', position: 'after' })
+  for (const targetId of ['X', 'missing']) {
+    assert.throws(() =>
+      restored.change(profiles, { op: 'reorder', id: 'Local', targetId, position: 'before' }),
+    )
+  }
+  assert.deepEqual(ids(new Groups(dir)), ['A', 'X', 'B', 'Y', 'Local', 'C'])
+})
+test('分组 · 手动排序后新增连接排在末尾，编辑和删除不打乱剩余顺序', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pier-groups-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new ProfileStore(dir, { encrypt: (v) => v, decrypt: (v) => v })
+  const add = (name: string) => store.save({ ...samples[0], id: '', group: '开发', name }, false)
+  const a = add('A')
+  const b = add('B')
+  const layout = new Groups(dir)
+  layout.change(store.list(), { op: 'reorder', id: b.id, targetId: a.id, position: 'before' })
+  layout.change(store.list(), { op: 'create', path: '开发/子组' })
+  const names = () =>
+    new Groups(dir)
+      .display(store.list())
+      .filter((p) => p.group === '开发')
+      .map((p) => p.name)
+  add('C')
+  store.save({ ...b, name: 'B2' }, false)
+  layout.forget(b.id)
+  assert.deepEqual(names(), ['B2', 'A', 'C'])
+  store.remove(a.id)
+  layout.forget(a.id, store.list())
+  assert.deepEqual(names(), ['B2', 'C'])
 })
 test('SSH 快捷指令 · 加密存储接口、同名冲突和多会话预检', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pier-commands-'))

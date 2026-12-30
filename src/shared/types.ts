@@ -198,6 +198,7 @@ export type GroupChange =
   | { op: 'rename'; path: string; to: string }
   | { op: 'delete'; path: string }
   | { op: 'move'; id: string; to: string }
+  | { op: 'reorder'; id: string; targetId: string; position: 'before' | 'after' }
 
 export interface Usage {
   cpu: number

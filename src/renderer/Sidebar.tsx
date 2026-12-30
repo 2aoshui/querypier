@@ -1,5 +1,5 @@
 import { ColumnContext, ObjectContext, objectItems, type ObjectProps } from './ObjectActions'
-import { useContext, useState, useRef, useEffect, type MouseEvent } from 'react'
+import { useContext, useState, useRef, useEffect, type DragEvent, type MouseEvent } from 'react'
 import {
   Cpu,
   MemoryStick,
@@ -39,6 +39,9 @@ import type { GroupChange } from '../shared/types'
 import { schemaKey, engines, isSql, type Objects, type Tab } from './model'
 import type { Profile, DbObject } from '../shared/types'
 import { sampleIds } from '../shared/api'
+
+const profileType = 'application/x-querypier-profile'
+type ProfileDrop = Extract<GroupChange, { op: 'move' | 'reorder' }>
 
 function Meter({ data, color, label }: { data: number[]; color: string; label: string }) {
   const x = (i: number) => (i * 98) / Math.max(1, data.length - 1) + 1
@@ -247,13 +250,12 @@ export function Sidebar({
   const flip = (key: string) => toggle((a) => (a.includes(key) ? a.filter((k) => k !== key) : [...a, key]))
   const matches = (input?: string) => !!input && input.toLowerCase().includes(term.toLowerCase())
   const matchObject = (o: DbObject) =>
-    matches(o.name) ||
-    matches(o.comment) ||
-    !!o.columns?.some((c) => matches(c.name) || matches(c.comment))
+    matches(o.name) || matches(o.comment) || !!o.columns?.some((c) => matches(c.name) || matches(c.comment))
   const groups = Map.groupBy(profiles, (p) => p.group || '我的连接')
   const [menu, setMenu] = useState<MenuState>()
   const [dialog, show] = useState<GroupEdit>()
-  const [drag, highlight] = useState('')
+  const dragging = useRef<{ id: string; group: string } | null>(null)
+  const [drop, highlight] = useState<{ key: string; position: 'before' | 'after' | 'move' }>()
   const [selectedId, selectProfile] = useState('')
   const keys = paths.map((path) => 'group_' + path)
   const create = (path = '') => show({ op: 'create', path })
@@ -269,6 +271,7 @@ export function Sidebar({
   async function change(action: GroupChange) {
     await window.pier.changeGroup(action)
     await reload()
+    if (action.op === 'reorder') return
     const target = action.op === 'create' ? action.path : action.op === 'delete' ? '未分组' : action.to
     toggle((a) =>
       a.filter(
@@ -282,6 +285,48 @@ export function Sidebar({
         action.op
       ],
     )
+  }
+  function endDrag() {
+    dragging.current = null
+    highlight(undefined)
+  }
+  function dropHandlers(group: string, row?: Profile) {
+    const key = row?.id ?? 'group_' + group
+    const marker = drop?.key === key ? drop.position : undefined
+    function destination(e: DragEvent): ProfileDrop | undefined {
+      const source = dragging.current
+      if (!source || !e.dataTransfer.types.includes(profileType)) return
+      if (source.group !== group) {
+        if (!row) return { op: 'move', id: source.id, to: group }
+        return
+      }
+      const target = row ?? groups.get(group)?.[0]
+      if (!target || target.id === source.id) return
+      const { top, height } = e.currentTarget.getBoundingClientRect()
+      const position = row && e.clientY > top + height / 2 ? 'after' : 'before'
+      return { op: 'reorder', id: source.id, targetId: target.id, position }
+    }
+    return {
+      'data-drop': marker,
+      onDragOver(e: DragEvent) {
+        const action = destination(e)
+        if (!action) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        const position = action.op === 'move' ? 'move' : action.position
+        if (position !== marker) highlight({ key, position })
+      },
+      onDragLeave(e: DragEvent) {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) highlight(undefined)
+      },
+      onDrop(e: DragEvent) {
+        const action = destination(e)
+        endDrag()
+        if (!action || e.dataTransfer.getData(profileType) !== action.id) return
+        e.preventDefault()
+        void change(action).catch((error) => notify(message(error), true))
+      },
+    }
   }
   const services = { notify, openSchema, connect, refresh, loadSchema, action, defaults, readColumns }
   const objectMenu: React.ContextType<typeof ObjectContext> = (e, p, o, field) => {
@@ -433,26 +478,11 @@ export function Sidebar({
                 <section key={name} style={{ marginLeft: Math.min((parts.length - 1) * 13, 78) }}>
                   <div className="group-entry" onContextMenu={(e) => context(e, name)}>
                     <button
-                      className={'group' + (drag === name ? ' over' : '')}
+                      className="group"
                       title={name}
                       aria-expanded={!folded.includes(key)}
                       onClick={() => flipVisible(key)}
-                      onDragOver={(e) => {
-                        if (e.dataTransfer.types.includes('application/x-querypier-profile')) {
-                          e.preventDefault()
-                          highlight(name)
-                        }
-                      }}
-                      onDragLeave={() => highlight('')}
-                      onDrop={(e) => {
-                        e.preventDefault()
-                        highlight('')
-                        const id = e.dataTransfer.getData('application/x-querypier-profile')
-                        if (profiles.some((p) => p.id === id && p.group !== name))
-                          void change({ op: 'move', id, to: name }).catch((error) =>
-                            notify(message(error), true),
-                          )
-                      }}
+                      {...dropHandlers(name)}
                     >
                       {folded.includes(key) ? <ChevronRight /> : <ChevronDown />}
                       {folded.includes(key) ? <Folder /> : <FolderOpen />}
@@ -471,6 +501,7 @@ export function Sidebar({
                         on = online.includes(id),
                         show = on && !folded.includes(id),
                         here = current?.profile.id === id
+                      const openHint = !on ? '双击连接' : p.kind === 'ssh' ? '双击新开终端' : '双击打开'
                       const content =
                         objects[id]?.filter(
                           (o) => matching(p, o) || matches(p.name + ' ' + engines[p.kind].label + ' ' + name),
@@ -479,14 +510,18 @@ export function Sidebar({
                         <div className="connection" key={id}>
                           <div
                             className={
-                              'tree-row profile' + (here ? ' here' : '') + (selectedId === id ? ' selected' : '')
+                              'tree-row profile' +
+                              (here ? ' here' : '') +
+                              (selectedId === id ? ' selected' : '')
                             }
                             draggable
+                            {...dropHandlers(name, p)}
                             onDragStart={(e) => {
-                              e.dataTransfer.setData('application/x-querypier-profile', p.id)
+                              dragging.current = { id, group: name }
+                              e.dataTransfer.setData(profileType, id)
                               e.dataTransfer.effectAllowed = 'move'
                             }}
-                            onDragEnd={() => highlight('')}
+                            onDragEnd={endDrag}
                             onContextMenu={(e) => {
                               selectProfile(id)
                               context(e, name, p)
@@ -519,12 +554,7 @@ export function Sidebar({
                                   openProfile(p, on)
                                 }
                               }}
-                              title={
-                                engines[p.kind].label +
-                                ' · ' +
-                                p.name +
-                                (on ? (p.kind === 'ssh' ? '（双击新开终端）' : '（双击打开）') : '（双击连接）')
-                              }
+                              title={`${engines[p.kind].label} · ${p.name}（${openHint}，拖动排序）`}
                             >
                               <div className="engine">
                                 <Engine kind={p.kind} />
