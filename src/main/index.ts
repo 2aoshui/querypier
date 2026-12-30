@@ -302,6 +302,7 @@ function setup(win: BrowserWindow) {
     columns: (id, table) => data.call('columns', id, table),
     objects: (id) => data.call('objects', id),
     query: (id, q, taskId) => data.call('query', id, q, taskId),
+    runScript: (id, statements, taskId) => data.call('runScript', id, statements, taskId),
     cancelTask: (taskId) => data.call('cancelTask', taskId),
     sync: (id, target, table, mode, fingerprint) => data.call('sync', id, target, table, mode, fingerprint),
     async importRows(id, table, payload) {

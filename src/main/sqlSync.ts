@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Cell, SyncPlan } from '../shared/types'
+import type { Cell, SyncPlan, SyncTables, TableComparison } from '../shared/types'
 import {
   checkWritable,
   insertSql,
@@ -12,7 +12,14 @@ import {
   type Table,
 } from './sqlDriver'
 
-type Pending = { plan: SyncPlan; expectedDigest?: string; targetDigest?: string; execute(): Promise<void> }
+type Pending = {
+  plan: SyncPlan
+  different: boolean
+  expectedDigest?: string
+  targetDigest?: string
+  execute(): Promise<void>
+}
+type Catalogs = { source: Map<string, Table>; target: Map<string, Table> }
 
 function primary(columns: Column[]) {
   return columns.filter((c) => c.pk).sort((a, b) => a.pk - b.pk)
@@ -61,6 +68,20 @@ function definition(db: Driver, c: Column, inlinePk: boolean) {
   return parts.filter(Boolean).join(' ')
 }
 
+const attributes: [Exclude<keyof Column, 'name'>, string][] = [
+  ['type', '类型'],
+  ['pk', '主键序号'],
+  ['notNull', '非空'],
+  ['defaultValue', '默认值'],
+  ['extra', '附加属性'],
+  ['collation', '排序规则'],
+  ['comment', '注释'],
+]
+function describe(value: Column[keyof Column]) {
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  return value == null ? '无' : JSON.stringify(value)
+}
+
 function schemaPlan(db: Driver, source: Table, target: Table | undefined, fingerprint: string): Pending {
   const table = tableRef(db, source.name)
   let sql: string[] = []
@@ -76,20 +97,26 @@ function schemaPlan(db: Driver, source: Table, target: Table | undefined, finger
     changes = 1
   } else {
     const additions: string[] = []
+    const priorColumns = new Map(target.columns.map((c) => [c.name, c]))
+    const names = new Set(source.columns.map((c) => c.name))
     for (const col of source.columns) {
-      const prior = target.columns.find((t) => t.name === col.name)
+      const prior = priorColumns.get(col.name)
       if (prior) {
-        if (JSON.stringify(prior) !== JSON.stringify(col)) {
-          notes.push(`字段定义不同，保留目标定义：${col.name}（${prior.type}）`)
-        }
+        const diff = attributes
+          .filter(([key]) => col[key] !== prior[key])
+          .map(([key, label]) => `${label}（源 ${describe(col[key])}，目标 ${describe(prior[key])}）`)
+        if (diff.length) notes.push(`保留目标字段定义：${col.name} · ${diff.join('、')}`)
       } else if (col.pk || (col.notNull && col.defaultValue == null) || /auto_increment/i.test(col.extra)) {
         notes.push(`请手动添加主键、自增或无默认值的必填列：${col.name}`)
       } else {
         additions.push('ADD COLUMN ' + definition(db, col, false))
       }
     }
-    const extra = target.columns.filter((t) => !source.columns.some((c) => t.name === c.name))
+    const extra = target.columns.filter((t) => !names.has(t.name))
     if (extra.length) notes.push('保留目标独有字段：' + extra.map((c) => c.name).join('、'))
+    const common = target.columns.filter((c) => names.has(c.name))
+    if (source.columns.filter((c) => priorColumns.has(c.name)).some((c, i) => c.name !== common[i].name))
+      notes.push('共有字段顺序不同，保留目标字段顺序')
     changes = additions.length
     if (changes) {
       const clauses = db.kind === 'mysql' ? [additions.join(', ')] : additions
@@ -106,6 +133,7 @@ function schemaPlan(db: Driver, source: Table, target: Table | undefined, finger
         : '字段定义一致'
   return {
     plan: { summary, changes, fingerprint, details: [...sql.map((s) => s + ';'), ...notes] },
+    different: changes > 0 || notes.length > 0,
     async execute() {
       for (const statement of sql) await db.execute(statement)
     },
@@ -200,6 +228,7 @@ async function dataPlan(
   const summary = `新增 ${inserts.length} 行 · 更新 ${updates.length} 行 · 保留目标独有 ${kept} 行`
   return {
     plan: { summary, details, changes, fingerprint },
+    different: changes > 0 || kept > 0,
     expectedDigest,
     targetDigest,
     async execute() {
@@ -228,7 +257,7 @@ export async function makePlan(
   mode: 'schema' | 'data',
   lock: boolean,
   identities: unknown[],
-  catalogs?: { source: Map<string, Table>; target: Map<string, Table> },
+  catalogs?: Catalogs,
 ): Promise<Pending> {
   const source = catalogs
     ? catalogs.source.get(name)
@@ -245,26 +274,96 @@ export async function makePlan(
   return dataPlan(src, dst, source, target, lock, metadata)
 }
 
+async function compareTables(
+  src: Driver,
+  dst: Driver,
+  names: Iterable<string>,
+  mode: 'data' | 'schema',
+  identities: string[],
+  catalogs: Catalogs,
+): Promise<SyncPlan> {
+  async function compare(name: string): Promise<TableComparison> {
+    const source = catalogs.source.get(name)
+    const target = catalogs.target.get(name)
+    const entry = { name, changes: 0, details: [] }
+    if (source?.type === 'view' || target?.type === 'view')
+      return {
+        ...entry,
+        status: 'error',
+        summary: source?.type === 'view' ? '源库同名对象是视图' : '目标库同名对象是视图',
+      }
+    if (!source && target) return { ...entry, status: 'targetOnly', summary: '保留目标库独有表' }
+    if (source && !target && mode === 'data')
+      return { ...entry, status: 'sourceOnly', summary: '目标表不存在，请先同步结构' }
+    try {
+      const { plan, different } = await makePlan(src, dst, name, mode, false, identities, catalogs)
+      return {
+        name,
+        status: !target ? 'sourceOnly' : different ? 'different' : 'same',
+        summary: plan.summary,
+        details: plan.details,
+        changes: plan.changes,
+      }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      if (source && !target)
+        return { name, status: 'sourceOnly', changes: 0, summary: '需手动建表', details: [reason] }
+      return { ...entry, status: 'error', summary: reason }
+    }
+  }
+
+  // Keep only displayable differences, never the row buffers, write callbacks or write fingerprints.
+  const comparison: TableComparison[] = []
+  const counts = { same: 0, different: 0, sourceOnly: 0, targetOnly: 0, error: 0 }
+  for (const name of names) {
+    const item = await compare(name)
+    comparison.push(item)
+    counts[item.status]++
+  }
+  const summary = [
+    `共 ${comparison.length} 张表`,
+    `一致 ${counts.same}`,
+    `有差异 ${counts.different}`,
+    `仅源库 ${counts.sourceOnly}`,
+    `仅目标库 ${counts.targetOnly}`,
+    `无法比对 ${counts.error}`,
+  ].join(' · ')
+  return { summary, comparison, changes: 0, details: [], fingerprint: '' }
+}
+
 // Only used within syncSql's exclusive sessions and (on apply) destination transaction.
 // Keep the previews, not every table's row buffers. Verify all previews before the first write.
 export async function syncBatch(
   src: Driver,
   dst: Driver,
-  tables: string[],
+  tables: Exclude<SyncTables, string>,
   mode: 'data' | 'schema',
   identities: string[],
   fingerprint?: string,
 ): Promise<SyncPlan> {
-  if (
-    !tables.length ||
-    tables.some((t) => typeof t !== 'string' || !t) ||
-    new Set(tables).size !== tables.length
-  )
-    throw Error('请选择至少一张表且不要重复')
-  if (mode === 'schema' && dst.kind === 'mysql') throw Error('MySQL 结构变更会隐式提交，请逐表同步结构')
+  if (Array.isArray(tables)) {
+    if (
+      !tables.length ||
+      tables.some((t) => typeof t !== 'string' || !t) ||
+      new Set(tables).size !== tables.length
+    )
+      throw Error('请选择至少一张表且不要重复')
+  } else if (tables?.all !== true) throw Error('无效的比对范围')
   const apply = fingerprint !== undefined
+  const readOnly = !Array.isArray(tables) || (mode === 'schema' && dst.kind === 'mysql')
+  if (readOnly && apply) {
+    if (dst.kind === 'mysql' && mode === 'schema')
+      throw Error('MySQL 结构变更会隐式提交，多表比对仅供预览，请逐表同步结构')
+    throw Error('全库比对仅供预览，请选择需要同步的表')
+  }
   const [a, b] = await Promise.all([src.catalog(), dst.catalog()])
   const catalogs = { source: new Map(a.map((t) => [t.name, t])), target: new Map(b.map((t) => [t.name, t])) }
+  if (readOnly) {
+    const names = Array.isArray(tables)
+      ? tables
+      : new Set([...a, ...b].filter((t) => t.type === 'table').map((t) => t.name))
+    return compareTables(src, dst, names, mode, identities, catalogs)
+  }
   const previews: SyncPlan[] = []
   const expectedDigests: (string | undefined)[] = []
   async function inspect(table: string, action: (item: Pending) => Promise<void>) {

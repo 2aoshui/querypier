@@ -81,6 +81,7 @@ export const Result = memo(function Result({
   error,
   ms,
   notify,
+  back,
 }: {
   initialSize?: number
   result?: Grid
@@ -88,6 +89,7 @@ export const Result = memo(function Result({
   error: string
   ms: number
   notify: Notify
+  back?: React.ReactNode
 }) {
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<{ index: number; up: boolean }>()
@@ -123,6 +125,7 @@ export const Result = memo(function Result({
   return (
     <section className="result">
       <div className="result-bar">
+        {back}
         <span className="result-title">
           <Table2 />
           查询结果 {grid && <strong>{matches.length}</strong>}

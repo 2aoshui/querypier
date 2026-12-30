@@ -1,6 +1,6 @@
 import { designTable, changeTable } from './design'
 import { exportTable } from './table-export'
-import type { TableChange, TableFormat } from '../shared/types'
+import type { SyncTables, TableChange, TableFormat } from '../shared/types'
 import type { TableDetails, DesignChange, DesignPlan } from '../shared/types'
 import { details } from './table-details'
 import { browseTable, writeTableRow } from './table'
@@ -219,13 +219,17 @@ export async function openSql(profile: Profile, sqlitePath: string, pipe?: strin
 export async function syncSql(
   source: SqlSession,
   target: SqlSession,
-  table: string | string[],
+  table: SyncTables,
   mode: 'schema' | 'data',
   fingerprint?: string,
 ): Promise<SyncPlan> {
   if (!(source instanceof Session && target instanceof Session) || source === target)
     throw new Error('请选择两个不同的连接')
   if (mode !== 'schema' && mode !== 'data') throw new Error('无效的同步类型')
+  if (typeof table !== 'string' && !Array.isArray(table)) {
+    if (table?.all !== true) throw Error('无效的比对范围')
+    if (fingerprint !== undefined) throw Error('全库比对仅供预览，请选择需要同步的表')
+  }
   return source.run((src) =>
     target.run(async (dst) => {
       if (src.kind !== dst.kind) throw new Error('只能在相同类型的数据库之间同步')
@@ -235,7 +239,7 @@ export async function syncSql(
       if (from === to) throw new Error('源库与目标库不能相同')
       const apply = fingerprint !== undefined
       const work = async () => {
-        if (Array.isArray(table)) return syncBatch(src, dst, table, mode, [from, to], fingerprint)
+        if (typeof table !== 'string') return syncBatch(src, dst, table, mode, [from, to], fingerprint)
         const { plan, execute } = await makePlan(src, dst, table, mode, apply, [from, to])
         if (apply) {
           if (!fingerprint || fingerprint !== plan.fingerprint) throw new Error('同步内容已变化，请重新预览')

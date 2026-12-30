@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { openSql, syncSql, type SqlSession } from './sql'
+import { mayWrite, runSqlScript } from './query-script'
 import { openNoSql, type NoSqlSession } from './nosql'
 import { demoPath, seed } from './demo'
 import { sampleIds, type SyncMode } from '../shared/api'
@@ -10,6 +11,7 @@ import type {
   Profile,
   DbTarget,
   Grid,
+  SyncTables,
   Browse,
   WriteRow,
   RedisChange,
@@ -44,14 +46,8 @@ async function open(profile: Profile, pipe?: string) {
   return openNoSql(profile, pipe)
 }
 
-const READ_ONLY_QUERY =
-  /^\s*(?:SELECT|WITH\b(?![\s\S]*\b(?:INSERT|UPDATE|DELETE|REPLACE)\b)|SHOW|EXPLAIN|DESCRIBE|DESC|PRAGMA|GET|HEAD|PING|INFO|SCAN|MGET|TYPE|TTL|PTTL|EXISTS|HSCAN|HGET|HGETALL|STRLEN|DBSIZE|SCARD|LRANGE|LLEN|SSCAN|ZRANGE|XRANGE|SMEMBERS|ZCARD|HLEN|XINFO)\b/i
-
 function isWriteTask(method: string, args: unknown[]): boolean {
-  if (method === 'query') {
-    const text = typeof args[1] === 'string' ? args[1] : ''
-    return !READ_ONLY_QUERY.test(text)
-  }
+  if (method === 'query' || method === 'runScript') return mayWrite(args[1])
   return ['writeRow', 'design', 'changeTable', 'importRows', 'sync', 'syncExternal', 'redisChange'].includes(
     method,
   )
@@ -100,12 +96,14 @@ const handlers = {
     if (unbound) return sql(id).query(q, true, signal)
     return 'importRows' in instance ? instance.query(q, false, signal) : instance.query(q, signal)
   },
-  sync: (id: string, target: string, table: string | string[], mode: SyncMode, fingerprint?: string) =>
+  runScript: (id: string, statements: string[], unbound: boolean, signal: AbortSignal) =>
+    runSqlScript(sql(id), statements, unbound, signal),
+  sync: (id: string, target: string, table: SyncTables, mode: SyncMode, fingerprint?: string) =>
     syncSql(sql(id), sql(target), table, mode, fingerprint),
   syncExternal: async (
     sourceProfile: Profile,
     targetId: string,
-    table: string | string[],
+    table: SyncTables,
     mode: SyncMode,
     fingerprint?: string,
   ) => {
@@ -208,14 +206,14 @@ async function runTask(task: QueuedTask) {
       args[i] = target.id
       if (method === 'objects' || method === 'columns') args.push(target.database)
       else if (target.database) await sql(target.id).select(target.database)
-      else if (method === 'query') unbound = true
+      else if (method === 'query' || method === 'runScript') unbound = true
       else throw Error('请先选择 MySQL 数据库')
     }
     if (task.cancelled) throw Error('任务已取消')
     task.phase = 'fetching'
     let result: unknown
-    if (method === 'query') {
-      result = await handlers.query(args[0], args[1], unbound, task.controller.signal)
+    if (method === 'query' || method === 'runScript') {
+      result = await handlers[method](args[0], args[1], unbound, task.controller.signal)
     } else {
       result = await Reflect.apply(handlers[method], null, args)
     }

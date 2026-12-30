@@ -3,6 +3,7 @@ import {
   X,
   Check,
   ArrowRight,
+  ChevronRight,
   Database,
   Server,
   Layers,
@@ -18,7 +19,7 @@ import {
   Route,
   ShieldCheck,
 } from 'lucide-react'
-import type { DbObject, Kind, Profile, SslMode, SyncPlan } from '../shared/types'
+import type { DbObject, Kind, Profile, SslMode, SyncPlan, SyncTables, TableComparison } from '../shared/types'
 import type { ImportData, SyncMode } from '../shared/api'
 import { dbTarget, effectiveSslMode, engines, message, type Notify, type Ensure, gatewayFor } from './model'
 
@@ -934,6 +935,86 @@ function Endpoint({ side, value: p, options, profiles, online, ensure, onChange 
   )
 }
 
+type Comparison = { tables: Exclude<SyncTables, string>; summary: string; rows: TableComparison[] }
+const comparisonLabels = {
+  different: '有差异',
+  sourceOnly: '仅源库',
+  targetOnly: '仅目标库',
+  same: '一致',
+  error: '无法比对',
+}
+function ComparisonRows({
+  report,
+  hidden,
+  preview,
+}: {
+  report: Comparison
+  hidden: boolean
+  preview: (name: string) => void
+}) {
+  const [query, search] = useState('')
+  const [status, filter] = useState('all')
+  const [expanded, expand] = useState<string>()
+  const term = query.trim().toLowerCase()
+  const rows = report.rows.filter((row) => {
+    if (!row.name.toLowerCase().includes(term)) return false
+    if (status === 'changes') return row.status !== 'same' && row.status !== 'error'
+    return status === 'all' || row.status === status
+  })
+  return (
+    <section className="compare-results" hidden={hidden}>
+      <b>{report.summary}</b>
+      <div className="compare-tools">
+        <input
+          type="search"
+          aria-label="搜索比对表名"
+          placeholder="搜索表名"
+          value={query}
+          onChange={(e) => search(e.target.value)}
+        />
+        <select aria-label="比对状态" value={status} onChange={(e) => filter(e.target.value)}>
+          <option value="all">全部状态</option>
+          <option value="changes">仅看差异（含独有表）</option>
+          {Object.entries(comparisonLabels).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <span>{rows.length} 张表</span>
+      </div>
+      <div className="compare-list" key={status + '/' + term}>
+        {rows.map((row) => (
+          <div className="compare-row" key={row.name} data-status={row.status}>
+            <button
+              className="compare-toggle"
+              aria-expanded={expanded === row.name}
+              onClick={() => expand(expanded === row.name ? undefined : row.name)}
+            >
+              <ChevronRight size={14} />
+              <code title={row.name}>{row.name}</code>
+              <span>{comparisonLabels[row.status]}</span>
+              <span title={row.summary}>{row.summary}</span>
+            </button>
+            {row.changes > 0 && (
+              <button className="compare-preview" onClick={() => preview(row.name)}>
+                预览单表同步
+              </button>
+            )}
+            {expanded === row.name && (
+              <div className="compare-detail">
+                <b>{row.name}</b> · {row.summary}
+                {row.details.length > 0 && <pre>{row.details.join('\n')}</pre>}
+              </div>
+            )}
+          </div>
+        ))}
+        {!rows.length && <p>{report.rows.length ? '没有匹配的表' : '两个数据库都没有可比对的表'}</p>}
+      </div>
+    </section>
+  )
+}
+
 export function Transfer({
   mode: requested,
   source: initialSource,
@@ -957,7 +1038,8 @@ export function Transfer({
     source.kind === 'mysql' ? { ...source, database: '' } : options.find((p) => p.id !== source.id),
   )
   const [mode, setMode] = useState(requested)
-  const [preview, plan] = useState<SyncPlan>()
+  const [preview, plan] = useState<SyncPlan & { tables: string | string[] }>()
+  const [comparison, setComparison] = useState<Comparison>()
   const [selection, setSelection] = useState<string[]>()
   const [filter, search] = useState('')
   const multi = selection !== undefined
@@ -979,6 +1061,7 @@ export function Transfer({
   const [confirmed, confirm] = useState(false)
   const importing = mode === 'import'
   const mysql = source.kind === 'mysql'
+  const readOnlyBatch = mysql && mode === 'schema'
   const ready =
     dest &&
     (!mysql ||
@@ -1023,10 +1106,14 @@ export function Transfer({
     }
     setDest(target)
   }
-  function clear() {
+  function clearPreview() {
     plan(undefined)
     report('')
     confirm(false)
+  }
+  function clear() {
+    clearPreview()
+    setComparison(undefined)
   }
   async function perform(op: () => Promise<void>) {
     wait(true)
@@ -1034,11 +1121,27 @@ export function Transfer({
     try {
       await op()
     } catch (e) {
-      clear()
+      clearPreview()
       report(message(e))
     } finally {
       wait(false)
     }
+  }
+  function inspect(tables: SyncTables) {
+    if (mode === 'import' || !dest || !ready) return
+    clearPreview()
+    void perform(async () => {
+      await ensure(source)
+      await ensure(dest)
+      const result = await window.pier.sync(dbTarget(source), dbTarget(dest), tables, mode)
+      const all = typeof tables !== 'string' && !Array.isArray(tables)
+      if (all || (Array.isArray(tables) && readOnlyBatch)) {
+        if (!result.comparison) throw Error('未收到比对报告，请重新比对')
+        setComparison({ tables, summary: result.summary, rows: result.comparison })
+      } else {
+        plan({ ...result, tables })
+      }
+    })
   }
   function apply() {
     void perform(async () => {
@@ -1050,22 +1153,91 @@ export function Transfer({
         notify('已向 ' + table + ' 导入 ' + count + ' 行')
         return close()
       }
-      if (!dest || (preview && (!confirmed || !preview.changes))) return
-      if (!ready) return
+      if (!dest || !ready || !preview?.changes || !confirmed || !preview.fingerprint) return
       await ensure(source)
       await ensure(dest)
       const result = await window.pier.sync(
         dbTarget(source),
         dbTarget(dest),
-        selection ?? table,
+        preview.tables,
         mode,
-        preview?.fingerprint,
+        preview.fingerprint,
       )
-      if (!preview) return plan(result)
       notify('同步完成 · ' + result.summary)
       close()
       await refresh(dest.id, dest.database)
     })
+  }
+  const scope =
+    mode === 'data'
+      ? '按主键逐表比对，每表限 10,000 行、16 MiB。全库比对将无主键或超限的表标为「无法比对」。同步保留目标库独有记录。'
+      : '仅比对基本字段和主键。同步时补建缺失的表或字段，保留已有定义。' +
+        (mysql ? 'MySQL DDL 会隐式提交，须逐表确认。' : '')
+  const review = (
+    <>
+      {preview && (
+        <div className="plan">
+          <b>{preview.summary}</b>
+          <pre>{preview.details.join('\n')}</pre>
+        </div>
+      )}
+      {(importing ? !!file : !!preview?.changes) && (
+        <label className="agree">
+          <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
+          确认写入 {importing ? source.name : dest?.name}
+          {mysql ? ' / ' + (importing ? source.database : dest?.database) : ''} /{' '}
+          {Array.isArray(preview?.tables) ? preview.tables.length + ' 张表' : (preview?.tables ?? table)}
+        </label>
+      )}
+      {err && <div className="error">{err}</div>}
+    </>
+  )
+  const execute = (
+    <button
+      className="primary"
+      onClick={apply}
+      disabled={
+        !confirmed || (importing ? !file || !table : !ready || !preview?.changes || !preview.fingerprint)
+      }
+    >
+      {importing ? <Check /> : <ArrowLeftRight />}
+      {busy ? '处理中…' : importing ? '导入数据' : '执行同步'}
+    </button>
+  )
+  if (comparison && dest) {
+    const label = mode === 'schema' ? '结构' : '数据'
+    const caption = (p: Profile) => p.name + (mysql ? ' / ' + p.database : '')
+    const title = preview
+      ? '单表同步预览'
+      : (Array.isArray(comparison.tables) ? '多表比对' : '全库比对') + ' · 只读'
+    return (
+      <Modal wide title={title + ' · ' + label} close={close} busy={busy}>
+        <fieldset className="sync-report" disabled={busy}>
+          <div className="compare-path">
+            <b title={caption(source)}>{caption(source)}</b>
+            <ArrowRight />
+            <b title={caption(dest)}>{caption(dest)}</b>
+          </div>
+          <p>{scope}</p>
+          <ComparisonRows report={comparison} hidden={!!preview} preview={inspect} />
+          {preview && <b className="compare-table">{preview.tables}</b>}
+          {review}
+          <footer>
+            <button onClick={preview ? clearPreview : clear}>{preview ? '返回比对报告' : '返回设置'}</button>
+            <div className="grow" />
+            <button onClick={close}>关闭</button>
+            {preview ? (
+              execute
+            ) : (
+              <button className="outline" onClick={() => inspect(comparison.tables)}>
+                <RefreshCw />
+                {busy ? '处理中…' : '重新比对'}
+              </button>
+            )}
+          </footer>
+        </fieldset>
+      </Modal>
+    )
   }
   return (
     <Modal wide={!importing} title={importing ? '导入数据' : '数据库同步'} close={close} busy={busy}>
@@ -1150,17 +1322,28 @@ export function Transfer({
                   ))}
                 </select>
               )}
-              {!importing && !(source.kind === 'mysql' && mode === 'schema') && (
-                <button
-                  type="button"
-                  disabled={!available.length}
-                  onClick={() => {
-                    chooseTables(multi ? undefined : table ? [table] : [])
-                    search('')
-                  }}
-                >
-                  {multi ? '切换单表' : '多选'}
-                </button>
+              {!importing && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!available.length}
+                    onClick={() => {
+                      chooseTables(multi ? undefined : table ? [table] : [])
+                      search('')
+                    }}
+                  >
+                    {multi ? '切换单表' : '多选'}
+                  </button>
+                  <button
+                    type="button"
+                    title="只读比对两个数据库中的所有表"
+                    disabled={!ready}
+                    onClick={() => inspect({ all: true })}
+                  >
+                    <Database size={14} />
+                    全库比对
+                  </button>
+                </>
               )}
             </div>
           </label>
@@ -1256,31 +1439,17 @@ export function Transfer({
                     : '请连接并选择源数据库和目标数据库。'}
               </p>
             )}
-            <p>
-              {mode === 'data'
-                ? '按主键比对并写入新增和变更记录，保留目标库独有的记录。'
-                : '补建缺失的表或字段，保留已有定义。MySQL 结构变更会隐式提交。'}
-            </p>
+            <p>{scope}</p>
             {multi && (
-              <p className="batch-note">按勾选顺序处理，在目标库中一次提交。任一表写入失败会整批回滚。</p>
-            )}
-            {preview && (
-              <div className="plan">
-                <b>{preview.summary}</b>
-                <pre>{preview.details.join('\n')}</pre>
-              </div>
+              <p className="batch-note">
+                {readOnlyBatch
+                  ? '多表结构比对只读。可在报告中选择一张表预览同步。'
+                  : '按勾选顺序处理，在目标库中一次提交。任一表写入失败会整批回滚。'}
+              </p>
             )}
           </>
         )}
-        {(importing ? !!file : !!preview?.changes) && (
-          <label className="agree">
-            <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
-            确认写入 {importing ? source.name : dest?.name}
-            {mysql ? ' / ' + (importing ? source.database : dest?.database) : ''} /{' '}
-            {multi ? selection.length + ' 张表' : table}
-          </label>
-        )}
-        {err && <div className="error">{err}</div>}
+        {review}
         <footer>
           <div className="grow" />
           <button onClick={close}>关闭</button>
@@ -1290,17 +1459,18 @@ export function Transfer({
               重新比较
             </button>
           )}
-          <button
-            className="primary"
-            onClick={apply}
-            disabled={
-              (multi ? !selection.length : !table) ||
-              (importing ? !file || !confirmed : !ready || (!!preview && (!preview.changes || !confirmed)))
-            }
-          >
-            {importing ? <Check /> : <ArrowLeftRight />}
-            {busy ? '处理中…' : importing ? '导入数据' : preview ? '执行同步' : '预览差异'}
-          </button>
+          {importing || preview ? (
+            execute
+          ) : (
+            <button
+              className="primary"
+              onClick={() => inspect(selection ?? table)}
+              disabled={!ready || (multi ? !selection.length : !table)}
+            >
+              <ArrowLeftRight />
+              {busy ? '处理中…' : '预览差异'}
+            </button>
+          )}
         </footer>
       </fieldset>
     </Modal>

@@ -26,11 +26,13 @@ import {
 import { RedisDialog } from './RedisDialog'
 import { IndexInfo } from './IndexInfo'
 import { Result } from './Result'
+import { ScriptResults, type ScriptRun } from './ScriptResults'
 import './query.css'
 import { Modal, Transfer, Engine, Connection } from './Dialogs'
 import { Editor } from './Editor'
 import { dbTarget, gatewayFor, isSql, message, type Tab, type Notify, type Ensure } from './model'
 import { formatJsonLossless } from '../shared/json-format'
+import { splitSqlScript, type SqlStatement } from '../shared/sql-script'
 import type { DbObject, Grid, Profile } from '../shared/types'
 
 type Props = {
@@ -89,6 +91,7 @@ export function Workbench({
   const [stopping, setStopping] = useState(false)
   const activeTask = useRef('')
   const [result, show] = useState<Grid>()
+  const [script, setScript] = useState<ScriptRun>()
   const [err, report] = useState('')
   const [ms, time] = useState(0)
   const [version, bump] = useState(0)
@@ -97,7 +100,10 @@ export function Workbench({
   const [modal, open] = useState<'history' | 'schema' | 'import' | 'data' | 'confirm' | 'redis' | 'es'>()
   const [login, ask] = useState<Profile>()
   const [snippets, list] = useState(false)
-  const [pending, stage] = useState('')
+  const [pending, stage] = useState<{ text: string; statements: SqlStatement[] }>({
+    text: '',
+    statements: [],
+  })
   const [sync, menu] = useState(false)
   const editor = useRef<EditorView | null>(null)
   const baseline = useRef<Text | null>(null)
@@ -135,7 +141,7 @@ export function Workbench({
       if (activeTask.current === taskId) setStopping(false)
     }
   }
-  async function execute(q: string) {
+  async function execute(q: string, statements: SqlStatement[] = [{ sql: q, line: 1 }]) {
     if (busy) return
     const taskId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -148,14 +154,33 @@ export function Workbench({
     markRunning?.(true)
     report('')
     show(undefined)
+    setScript(undefined)
     try {
-      const grid = await window.pier.query(dbTarget(p), q, taskId)
-      if (grid.database) chooseDatabase(grid.database)
+      const batch = statements.length > 1
+      const results = batch
+        ? await window.pier.runScript(
+            dbTarget(p),
+            statements.map((s) => s.sql),
+            taskId,
+          )
+        : [{ grid: await window.pier.query(dbTarget(p), statements[0].sql, taskId), ms: 0 }]
       time(Math.round(performance.now() - start))
-      show(grid)
+      if (batch) setScript({ statements, results })
+      else show(results[0].grid)
+      const database = results.findLast((r) => r.grid?.database)?.grid?.database
+      if (database) chooseDatabase(database)
       if (!relational && requiresConfirmation(p, q)) void refresh(p.id)
-      if (relational && /^(CREATE|DROP|ALTER|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(q))
-        void refresh(p.id, /^(?:CREATE|DROP|ALTER)\s+(?:DATABASE|SCHEMA)\b/i.test(q) ? undefined : p.database)
+      if (relational) {
+        const ddl = statements.filter(
+          ({ sql }, i) =>
+            results[i]?.grid && /^(CREATE|DROP|ALTER|RENAME|ATTACH|DETACH|TRUNCATE)\b/i.test(sql),
+        )
+        if (ddl.length) {
+          const reloadAll =
+            database || ddl.some(({ sql }) => /^(?:CREATE|DROP|ALTER)\s+(?:DATABASE|SCHEMA)\b/i.test(sql))
+          void refresh(p.id, reloadAll ? undefined : p.database)
+        }
+      }
     } catch (e) {
       report(message(e))
     } finally {
@@ -176,6 +201,7 @@ export function Workbench({
       switchProfile(next)
       ask(undefined)
       show(undefined)
+      setScript(undefined)
       report('')
       bump((n) => n + 1)
     } finally {
@@ -202,17 +228,36 @@ export function Workbench({
   }
   function run(explain = false) {
     if (busy || tab.detached) return
-    const { from, to } = editor.current!.state.selection.main
-    const q = (to > from ? text().slice(from, to) : text()).trim()
+    const { selection, doc } = editor.current!.state
+    const { from, to } = selection.main
+    const input = to > from ? doc.sliceString(from, to) : doc.toString()
+    const q = input.trim()
     if (!q) return notify('请输入查询内容', true)
-    if (explain) {
-      if (!/^(SELECT|WITH)\b/i.test(q)) return notify('请选择一条 SELECT 或 WITH 查询查看执行计划', true)
-      return void execute((p.kind === 'mysql' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN ') + q)
+    let statements: SqlStatement[] = [{ sql: q, line: 1 }]
+    if (p.kind === 'mysql' || p.kind === 'sqlite') {
+      const offset = to > from ? doc.lineAt(from).number - 1 : 0
+      try {
+        statements = splitSqlScript(input, p.kind).map(({ sql, line }) => ({ sql, line: line + offset }))
+      } catch (e) {
+        return notify((offset ? '选区内' : '') + message(e), true)
+      }
+      if (!statements.length) return notify('请输入可执行的 SQL', true)
     }
-    if (requiresConfirmation(p, q)) {
-      stage(q)
+    if (explain) {
+      if (statements.length !== 1 || !/^(SELECT|WITH)\b/i.test(statements[0].sql))
+        return notify('请选择一条 SELECT 或 WITH 查询查看执行计划', true)
+      return void execute((p.kind === 'mysql' ? 'EXPLAIN ' : 'EXPLAIN QUERY PLAN ') + statements[0].sql)
+    }
+    if (statements.some(({ sql }) => requiresConfirmation(p, sql))) {
+      stage({ text: q, statements })
       open('confirm')
-    } else void execute(q)
+    } else void execute(q, statements)
+  }
+  function locate(line: number) {
+    const view = editor.current
+    if (!view || line > view.state.doc.lines) return
+    view.dispatch({ selection: { anchor: view.state.doc.line(line).from }, scrollIntoView: true })
+    view.focus()
   }
   useEffect(() => {
     if (!tab.auto || tab.detached) return
@@ -281,7 +326,9 @@ export function Workbench({
     <>
       <button
         className="primary run"
-        title="执行选中内容或全部文本 (Ctrl+Enter)"
+        title={
+          relational ? '按顺序执行选中语句或整个脚本 (Ctrl+Enter)' : '执行选中内容或全部文本 (Ctrl+Enter)'
+        }
         onClick={() => run()}
         disabled={busy || tab.detached}
       >
@@ -473,6 +520,7 @@ export function Workbench({
               onChange={(e) => {
                 chooseDatabase(e.target.value)
                 show(undefined)
+                setScript(undefined)
                 report('')
                 bump((n) => n + 1)
               }}
@@ -535,15 +583,19 @@ export function Workbench({
             setHeight(Math.min(78, Math.max(14, (100 * (e.clientY - box.top)) / box.height)))
           }}
         />
-        <Result
-          initialSize={tab.pageSize}
-          key={version}
-          result={result}
-          busy={busy}
-          ms={ms}
-          error={err}
-          notify={notify}
-        />
+        {script ? (
+          <ScriptResults run={script} ms={ms} initialSize={tab.pageSize} notify={notify} locate={locate} />
+        ) : (
+          <Result
+            initialSize={tab.pageSize}
+            key={version}
+            result={result}
+            busy={busy}
+            ms={ms}
+            error={err}
+            notify={notify}
+          />
+        )}
       </div>
       {closing && (
         <Modal
@@ -640,14 +692,23 @@ export function Workbench({
       ) : modal === 'confirm' ? (
         <Modal title="确认执行" close={() => open(undefined)}>
           <p>
-            以下操作可能修改{' '}
+            将从{' '}
             <b>
               {p.name}
               {p.kind === 'mysql' && p.database ? ' / ' + p.database : ''}
             </b>{' '}
-            中的数据或会话状态。请核对语句和目标连接。
+            开始执行，可能修改数据或会话状态。请核对语句和目标连接。
           </p>
-          <pre className="plan">{pending}</pre>
+          {p.kind === 'mysql' && pending.statements.some(({ sql }) => /^USE\b/i.test(sql)) && (
+            <p className="error">脚本包含 USE，后续语句将切换到指定的数据库执行。</p>
+          )}
+          {pending.statements.length > 1 && (
+            <p>
+              将在同一会话中依次执行 <b>{pending.statements.length} 条 SQL</b>
+              。遇错停止，已执行的语句不会自动回滚。
+            </p>
+          )}
+          <pre className="plan">{pending.text}</pre>
           <footer>
             <div className="grow" />
             <button onClick={() => open(undefined)}>取消</button>
@@ -655,7 +716,7 @@ export function Workbench({
               className="primary"
               onClick={() => {
                 open(undefined)
-                void execute(pending)
+                void execute(pending.text, pending.statements)
               }}
             >
               <Check />

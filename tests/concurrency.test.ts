@@ -11,7 +11,7 @@ import { openSql } from '../src/main/sql'
 import { MySQL } from '../src/main/sqlDriver'
 import { readChunks, writeChunks } from '../src/main/ssh-text'
 import { samples } from '../src/main/demo'
-import type { Profile } from '../src/shared/types'
+import type { Grid, Profile, StatementResult } from '../src/shared/types'
 
 const dataWorkerPath = resolve('dist/data.cjs')
 const fileWorkerPath = resolve('dist/file-worker.cjs')
@@ -22,12 +22,33 @@ function ensureWorkerBundles() {
   }
 }
 
+test('脚本独占同一连接，其他标签的查询等到全部语句完成', async (t) => {
+  ensureWorkerBundles()
+  const dir = await mkdtemp(join(tmpdir(), 'pier-script-'))
+  const pool = createWorker(dir, { workerPath: dataWorkerPath })
+  t.after(async () => {
+    await pool.stop()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const id = 'script'
+  await pool.call('connect', { ...samples[0], id, database: ':memory:' })
+  const sql = ['CREATE TEMP TABLE log(id INT)', 'INSERT INTO log VALUES (1)', 'SELECT id FROM log']
+  const run = pool.call<StatementResult[]>('runScript', id, sql, 'script-task')
+  const other = pool.call<Grid>('query', id, 'SELECT id FROM log')
+  const [steps, query] = await Promise.all([run, other])
+  assert.equal(steps[1].grid?.affected, 1)
+  assert.deepEqual(steps[2].grid?.rows, [[1]])
+  assert.deepEqual(query.rows, [[1]])
+})
+
 test('SQLite 独立调度、任务取消与跨线程同步', { timeout: 20000 }, async (t) => {
   ensureWorkerBundles()
   const dir = await mkdtemp(join(tmpdir(), 'pier-pool-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const pool = createWorker(dir, { workerPath: dataWorkerPath, maxSqliteWorkers: 2 })
-  t.after(() => pool.stop())
+  t.after(async () => {
+    await pool.stop()
+    await rm(dir, { recursive: true, force: true })
+  })
 
   const dbA = join(dir, 'a.sqlite')
   const dbB = join(dir, 'b.sqlite')
@@ -76,8 +97,10 @@ test('SQLite 独立调度、任务取消与跨线程同步', { timeout: 20000 },
   assert.ok(bDoneAt < aDoneAt, `expected B (${bDoneAt - fastStart}ms) to finish before slow A`)
 
   // 2. Cancelling a runaway synchronous SQLite query stops it and recovers connection A.
+  // Exceed the worker's 150 ms grace period. Native SQLite can finish the CTE
+  // before the thread exits, so keep that wait well below the test timeout.
   const hugeSql =
-    'WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 80000000) SELECT SUM(x) FROM cnt'
+    'WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 12000000) SELECT SUM(x) FROM cnt'
   const runaway = pool.call('query', 'sql-a', hugeSql, 'cancel-me')
   const runawayResult = runaway.then(
     () => undefined,

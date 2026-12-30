@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import { cpus } from 'node:os'
+import { mayWrite } from './query-script'
 import type { CancelResult, DbTarget, Profile } from '../shared/types'
 
 interface PendingCall {
@@ -21,9 +22,6 @@ interface WorkerSlot {
 function targetId(target: DbTarget): string {
   return typeof target === 'string' ? target : target.id
 }
-
-const READ_ONLY_QUERY =
-  /^\s*(?:SELECT|WITH\b(?![\s\S]*\b(?:INSERT|UPDATE|DELETE|REPLACE)\b)|SHOW|EXPLAIN|DESCRIBE|DESC|PRAGMA|GET|HEAD|PING|INFO|SCAN|MGET|TYPE|TTL|PTTL|EXISTS|HSCAN|HGET|HGETALL|STRLEN|DBSIZE|SCARD|LRANGE|LLEN|SSCAN|ZRANGE|XRANGE|SMEMBERS|ZCARD|HLEN|XINFO)\b/i
 
 export interface WorkerPoolOptions {
   workerPath?: string
@@ -278,16 +276,16 @@ export function createWorker(dir: string, options: WorkerPoolOptions = {}) {
       })
     }
 
-    if (method === 'query') {
+    if (method === 'query' || method === 'runScript') {
       const target = args[0] as DbTarget
-      const sqlText = String(args[1] ?? '')
+      const query = args[1]
       const taskId = typeof args[2] === 'string' && args[2] ? args[2] : undefined
       const id = targetId(target)
       const slot = slotForConnection(id)
-      const isWrite = !READ_ONLY_QUERY.test(sqlText)
+      const isWrite = mayWrite(query)
       if (taskId) activeTasks.set(taskId, { slot, connectionId: id, isWrite })
       try {
-        return await slot.call<T>('query', [target, sqlText], { taskId, connectionId: id })
+        return await slot.call<T>(method, [target, query], { taskId, connectionId: id })
       } finally {
         if (taskId) activeTasks.delete(taskId)
       }

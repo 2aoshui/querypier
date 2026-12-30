@@ -46,6 +46,36 @@
 .sql-context label > svg {
   flex: none;
 }
+.script-results .result-bar {
+  gap: 16px;
+}
+.script-results th {
+  cursor: default;
+}
+.script-results td:nth-child(3) {
+  width: 100%;
+  max-width: 0;
+  font-family: var(--mono);
+}
+.script-link {
+  color: var(--accent);
+  padding: 3px 5px;
+}
+.script-error {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px var(--toolbar-pad-x);
+  max-height: 40%;
+  overflow: auto;
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.script-error button {
+  padding: 2px 0;
+  text-decoration: underline;
+}
 @container (max-width:740px) {
   .query-actions button,
   .toolbar.sql-context button,

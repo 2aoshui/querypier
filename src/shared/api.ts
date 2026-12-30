@@ -3,7 +3,9 @@ import type {
   DbTarget,
   DbObject,
   Grid,
+  StatementResult,
   SyncPlan,
+  SyncTables,
   DesignChange,
   TableChange,
   TableFormat,
@@ -46,6 +48,7 @@ export interface Services {
   columns(id: { id: string; database: string }, table: string): Promise<DbObject>
   objects(id: DbTarget): Promise<DbObject[]>
   query(id: DbTarget, sql: string, taskId?: string): Promise<Grid>
+  runScript(id: DbTarget, statements: string[], taskId: string): Promise<StatementResult[]>
   cancelTask(taskId: string): Promise<CancelResult>
   changeTable(id: DbTarget, change: TableChange, expected?: string): Promise<DesignPlan>
   exportTable(
@@ -66,7 +69,7 @@ export interface Services {
   sync(
     source: DbTarget,
     target: DbTarget,
-    table: string | string[],
+    table: SyncTables,
     mode: SyncMode,
     fingerprint?: string,
   ): Promise<SyncPlan>
@@ -157,6 +160,7 @@ export const calls = [
   'objects',
   'columns',
   'query',
+  'runScript',
   'cancelTask',
   'changeTable',
   'exportTable',

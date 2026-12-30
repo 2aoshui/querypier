@@ -399,9 +399,10 @@ export class MySQL {
         fn()
       }
       const onAbort = () => {
-        void this.cancelQuery().finally(() => {
-          done(() => reject(new Error('任务已取消')))
-        })
+        // KILL QUERY addresses the connection. Hold its queue until the control
+        // request settles, even if the original query finishes in the meantime.
+        const finish = () => done(() => reject(new Error('任务已取消')))
+        void this.cancelQuery().then(finish, finish)
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       const q = this.connection.query({ sql, rowsAsArray: true, timeout: 60_000 })
@@ -417,11 +418,10 @@ export class MySQL {
         else if (!sets) out.grid.affected = row.affectedRows
       })
       q.on('error', (error) => {
-        if (signal?.aborted) done(() => reject(new Error('任务已取消')))
-        else done(() => reject(error))
+        if (!signal?.aborted) done(() => reject(error))
       })
       q.on('end', () => {
-        if (signal?.aborted) return done(() => reject(new Error('任务已取消')))
+        if (signal?.aborted) return
         done(() => {
           try {
             resolve(out.finish())

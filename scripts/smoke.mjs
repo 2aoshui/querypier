@@ -81,6 +81,24 @@ try {
   await see('同步完成')
   await click('同步', scope)
   await click('结构同步', scope)
+  await click('全库比对', modal)
+  await modal.locator('.compare-list').waitFor()
+  assert.equal(await modal.locator('.compare-row').count(), 5)
+  assert.equal(await button('执行同步', modal).count(), 0)
+  await modal.getByLabel('比对状态').selectOption('sourceOnly')
+  assert.equal(await modal.locator('.compare-row').count(), 3)
+  await modal.getByLabel('搜索比对表名').fill('prod')
+  await modal.locator('.compare-toggle').click()
+  await modal
+    .locator('.compare-detail')
+    .getByText(/CREATE TABLE/)
+    .waitFor()
+  await snap('compare')
+  await click('预览单表同步', modal)
+  await modal.getByRole('checkbox', { name: /确认写入.*products/ }).waitFor()
+  assert.ok(await button('执行同步', modal).isDisabled())
+  await click('返回比对报告', modal)
+  await click('返回设置', modal)
   await modal.getByLabel('源表与同名目标表', { exact: true }).selectOption('products')
   await click('多选', modal)
   await modal.getByRole('checkbox', { name: 'stores' }).check()
@@ -117,6 +135,32 @@ try {
   await see('导入 1 行')
   await scope.locator('.cm-content').click()
   await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(
+    'SELECT * FROM unselected;\n-- script\nSELECT 1;\nCREATE TEMP TABLE picked(n TEXT UNIQUE);\n' +
+      "INSERT INTO picked VALUES ('a;b');\nSELECT * FROM picked;\nINSERT INTO picked VALUES ('a;b');\nDELETE FROM picked;",
+  )
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Control+Shift+End')
+  await page.keyboard.press('Control+Enter')
+  await modal.getByText('6 条 SQL').waitFor()
+  await click('确认执行', modal)
+  const report = scope.locator('.script-results')
+  await report.getByText(/第 5 条 · 第 7 行/).waitFor()
+  assert.equal(await report.locator('tbody tr').count(), 5)
+  await snap('script')
+  await report.getByText('查看 1 行').last().click()
+  await scope.getByText('a;b', { exact: true }).waitFor()
+  await click('执行摘要', scope)
+  await report.getByText(/第 5 条 · 第 7 行/).click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('SELECT 42; SELECT COUNT(*) FROM picked;')
+  await page.keyboard.press('Control+Enter')
+  await report.getByText('成功 2 / 2 条').waitFor()
+  await report.getByText('查看 1 行').last().click()
+  await scope.locator('td:not(.ordinal)').filter({ hasText: /^1$/ }).waitFor()
+  await scope.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
   await page.keyboard.insertText('SELECT name FROM stores WHERE id = 50;')
   await page.keyboard.press('Control+Enter')
   await scope.getByText('城阳分店', { exact: true }).waitFor()
@@ -125,7 +169,7 @@ try {
   const script = join(dir, 'saved.sql')
   await page.locator('.tab.active .dirty').waitFor()
   await page.keyboard.press('Control+w')
-  await click('继续编辑', modal)
+  await click('继续留在标签', modal)
   assert.match(await scope.locator('.cm-content').innerText(), /stores/)
   await app.evaluate(({ dialog, BrowserWindow }) => {
     dialog.showMessageBoxSync = (_win, opts) => {
@@ -166,7 +210,7 @@ try {
   await snap('home')
   assert.deepEqual(errors, [])
   console.log(
-    'Electron UI passed · query, filter, export, data/schema sync, import, keyboard, unsaved tab/window, file creation, profile, theme',
+    'Electron UI passed · query, multi-statement scripts, filter, export, full comparison, data/schema sync, import, keyboard, unsaved tab/window, file creation, profile, theme',
   )
 } catch (e) {
   if (page) {

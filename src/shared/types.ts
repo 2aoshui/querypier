@@ -44,6 +44,13 @@ export interface Grid {
   affected?: number
   truncated?: boolean
 }
+export interface StatementResult {
+  ms: number
+  grid?: Grid
+  omittedRows?: number
+  error?: string
+  cancelled?: boolean
+}
 export interface DbObject {
   active?: boolean
   name: string
@@ -51,11 +58,20 @@ export interface DbObject {
   comment?: string
   columns?: { name: string; type: string; primary?: boolean; primaryOrder?: number; comment?: string }[]
 }
+export type SyncTables = string | string[] | { all: true }
+export interface TableComparison {
+  name: string
+  status: 'same' | 'different' | 'sourceOnly' | 'targetOnly' | 'error'
+  summary: string
+  details: string[]
+  changes: number
+}
 export interface SyncPlan {
   summary: string
   details: string[]
   changes: number
   fingerprint: string
+  comparison?: TableComparison[]
 }
 export interface Field {
   name: string
