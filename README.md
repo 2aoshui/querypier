@@ -6,7 +6,7 @@
 
 ## 在 Windows 上打开
 
-如果已经构建了本地版本，双击 `release\0.5.0\QueryPier-win32-x64\QueryPier.exe`。可执行文件依赖同目录的资源，移动时请保留整个文件夹。
+如果已经构建了本地版本，双击 `release\0.5.1\QueryPier-win32-x64\QueryPier.exe`。可执行文件依赖同目录的资源，移动时请保留整个文件夹。
 
 源码运行需要 Node.js 24 和 npm。在项目根目录执行以下命令。
 

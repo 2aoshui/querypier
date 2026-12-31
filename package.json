@@ -1,7 +1,7 @@
 {
   "name": "querypier",
   "productName": "QueryPier",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "SSH, SFTP and database workbench for local desktops",
   "license": "MIT",
   "private": true,
