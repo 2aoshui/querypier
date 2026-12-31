@@ -21,6 +21,10 @@ export class SchemaCache {
   clear(id: string) {
     for (const key of this.entries.keys()) if (key.startsWith(id + '::')) this.entries.delete(key)
   }
+  expire(id: string) {
+    // The active load may itself have triggered the reconnect. Keep its response.
+    for (const [key, entry] of this.entries) if (key.startsWith(id + '::')) entry.until = 0
+  }
   load(id: string, database: string, force = false): Promise<void> {
     const key = schemaKey(id, database)
     const old = this.entries.get(key)

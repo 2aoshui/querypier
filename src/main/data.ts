@@ -60,8 +60,18 @@ const handlers = {
   },
   async connect(p: Profile, pipe?: string) {
     if (!sessions.has(p.id)) {
-      sessions.set(p.id, await open(p, pipe))
-      if (p.kind === 'mysql') siblingSessions.set(p.id, (database) => openSql({ ...p, database }, '', pipe))
+      const instance = await open(p, pipe)
+      if (activeByKey.get(p.id)?.cancelled) {
+        await instance.close()
+        throw Error('连接已取消')
+      }
+      sessions.set(p.id, instance)
+      if ('mysql' in instance && instance.mysql) {
+        instance.mysql.onState = (online) => {
+          if (sessions.get(p.id) === instance) parentPort!.postMessage({ mysql: { id: p.id, online } })
+        }
+        siblingSessions.set(p.id, (database) => openSql({ ...p, database }, '', pipe))
+      }
     }
   },
   async disconnect(id: string) {
@@ -138,6 +148,12 @@ const queues = new Map<string, QueuedTask[]>()
 const activeByKey = new Map<string, QueuedTask>()
 const tasksById = new Map<string, QueuedTask>()
 
+setInterval(() => {
+  for (const [id, instance] of sessions) {
+    if (!activeByKey.has(id) && 'mysql' in instance) instance.mysql?.keepAlive()
+  }
+}, 30_000).unref()
+
 function reply(seq: number, result?: unknown, error?: string) {
   if (error !== undefined) parentPort!.postMessage({ seq, error })
   else parentPort!.postMessage({ seq, result })
@@ -150,6 +166,16 @@ function removeFromQueues(task: QueuedTask) {
     const idx = q.indexOf(task)
     if (idx !== -1) q.splice(idx, 1)
     if (!q.length) queues.delete(key)
+  }
+}
+
+function rejectQueued(id: string, reason: string) {
+  for (const task of [...(queues.get(id) ?? [])]) {
+    removeFromQueues(task)
+    if (task.taskId) tasksById.delete(task.taskId)
+    task.cancelled = true
+    task.phase = 'cancelled'
+    reply(task.seq, undefined, reason)
   }
 }
 
@@ -166,6 +192,22 @@ async function runTask(task: QueuedTask) {
   task.phase = 'running'
   try {
     const { method, args, targets, keys } = task
+    if (method !== 'connect') {
+      for (const id of keys) {
+        const instance = session(id)
+        if ('mysql' in instance && instance.mysql) {
+          const userSqlOrWrite = method === 'query' || method === 'runScript' || task.isWrite
+          try {
+            await instance.mysql.prepareTask(userSqlOrWrite, task.controller.signal)
+          } catch (error) {
+            // Queued statements may depend on the same lost transaction.
+            if (!task.cancelled) rejectQueued(id, (error as Error).message)
+            throw error
+          }
+          if (task.cancelled) throw Error('任务已取消')
+        }
+      }
+    }
     if (method === 'sync' && keys.length === 1) {
       const [from, to] = targets
       const sibling = siblingSessions.get(keys[0])
@@ -277,16 +319,7 @@ function handleCancel(taskId: string): CancelResult {
 
 async function handleImmediateDisconnect(seq: number, id: string) {
   // Remove all queued tasks waiting on this connection immediately without waiting.
-  const q = queues.get(id)
-  if (q) {
-    for (const task of [...q]) {
-      removeFromQueues(task)
-      if (task.taskId) tasksById.delete(task.taskId)
-      task.cancelled = true
-      task.phase = 'cancelled'
-      reply(task.seq, undefined, '连接已断开')
-    }
-  }
+  rejectQueued(id, '连接已断开')
   const active = activeByKey.get(id)
   if (active) {
     active.cancelled = true

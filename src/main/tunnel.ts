@@ -65,9 +65,28 @@ export async function openTunnel(
   let closed = false
   let failure: string | undefined
   let ssh: SshSession | undefined
+  let opening: Promise<SshSession> | undefined
   let folder: string | undefined
+
+  async function gatewaySession() {
+    if (ssh) return ssh
+    if (opening) return opening
+    opening = openSsh(gateway, { ...options, onData() {}, onClose: (reason) => lost(reason, true) })
+    try {
+      const session = await opening
+      if (closed) {
+        session.close()
+        throw Error('SSH 隧道已关闭')
+      }
+      ssh = session
+      return session
+    } finally {
+      opening = undefined
+    }
+  }
+
   const server = createServer((socket) => {
-    if (closed || !ssh) {
+    if (closed) {
       socket.destroy()
       return
     }
@@ -78,24 +97,27 @@ export async function openTunnel(
       failure = '跳板连接数据库超时'
       socket.destroy()
     }, 8000)
-    ssh.database(host, target.port).then(
-      (channel) => {
-        clearTimeout(timeout)
-        if (socket.destroyed || closed) {
-          channel.close()
-          return
-        }
-        failure = undefined
-        channel.once('close', () => socket.destroy())
-        socket.once('close', () => channel.close())
-        socket.pipe(channel).pipe(socket)
-      },
-      (e) => {
-        clearTimeout(timeout)
+    async function forward() {
+      const session = await gatewaySession()
+      if (closed || socket.destroyed) return
+      const channel = await session.database(host, target.port)
+      if (socket.destroyed || closed) {
+        channel.close()
+        return
+      }
+      failure = undefined
+      channel.once('close', () => socket.destroy())
+      socket.once('close', () => channel.close())
+      socket.pipe(channel).pipe(socket)
+    }
+    socket.once('close', () => clearTimeout(timeout))
+    void forward()
+      .catch((e) => {
+        if (socket.destroyed) return
         failure = 'SSH 跳板无法访问 ' + host + ':' + target.port + ' · ' + e.message
         socket.destroy()
-      },
-    )
+      })
+      .finally(() => clearTimeout(timeout))
   })
   function close() {
     if (closed) return
@@ -106,14 +128,21 @@ export async function openTunnel(
     })
     ssh?.close()
   }
-  function lost(reason: string) {
+  function lost(reason: string, gatewayClosed = false) {
     if (closed) return
     failure = 'SSH 隧道中断 · ' + reason
+    if (gatewayClosed && target.kind === 'mysql') {
+      // Keep the same local pipe. The next MySQL handshake reopens the pinned
+      // gateway on demand, without redirecting any in-flight traffic.
+      ssh = undefined
+      for (const socket of peers) socket.destroy()
+      return
+    }
     close()
     options.onClose(failure)
   }
   try {
-    ssh = await openSsh(gateway, { ...options, onData() {}, onClose: lost })
+    await gatewaySession()
     const path =
       process.platform === 'win32'
         ? '\\\\.\\pipe\\querypier-' + randomUUID()

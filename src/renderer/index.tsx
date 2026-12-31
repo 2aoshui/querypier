@@ -87,6 +87,7 @@ function App() {
   const [operation, act] = useState<ObjectAction>()
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [online, update] = useState<string[]>([])
+  const [lostMysql, setLostMysql] = useState<string[]>([])
   const [busy, spin] = useState<string[]>([])
   const [objects, catalog] = useState<Objects>({})
   const [tabs, setTabs] = useState<Tab[]>([])
@@ -335,6 +336,7 @@ function App() {
   }
   function clear(id: string, interrupted = false, reason?: string, keepDrafts = interrupted) {
     schemas.clear(id)
+    setLostMysql((list) => list.filter((key) => key !== id))
     update((a) => a.filter((k) => k !== id))
     catalog((a) => {
       const next = { ...a }
@@ -417,7 +419,16 @@ function App() {
       })
       .catch((e) => notify(message(e), true))
     return pier.onShell((e) => {
-      if (e.closed) {
+      if (e.mysqlOnline !== undefined) {
+        setLostMysql((list) =>
+          e.mysqlOnline ? list.filter((id) => id !== e.id) : [...new Set([...list, e.id])],
+        )
+        if (e.mysqlOnline) {
+          schemas.expire(e.id)
+          const name = tabsRef.current.find((t) => t.profile.id === e.id)?.profile.name ?? 'MySQL'
+          notify(name + ' 已重连，会话变量和临时表已重置')
+        }
+      } else if (e.closed) {
         clear(e.id, true, e.closed)
         notify(e.closed, true)
       } else if (e.shellClosed && e.termId) {
@@ -646,7 +657,13 @@ function App() {
                   <Engine kind={t.profile.kind} />
                 )}
                 <span>
-                  {t.detached ? '离线 · ' : t.disconnected ? '已断开 · ' : ''}
+                  {t.detached
+                    ? '离线 · '
+                    : t.disconnected
+                      ? '已断开 · '
+                      : lostMysql.includes(t.profile.id)
+                        ? '待重连 · '
+                        : ''}
                   {t.name}
                 </span>
                 {t.dirty && <i className="dirty" title="未保存" />}
@@ -666,6 +683,7 @@ function App() {
           defaults={prefs.defaults}
           profiles={profiles}
           online={online}
+          lostMysql={lostMysql}
           objects={objects}
           current={current}
           busy={busy}
@@ -817,7 +835,7 @@ function App() {
       <div className="status">
         <span>
           <i />
-          {online.length} 个连接
+          {online.filter((id) => !lostMysql.includes(id)).length} 个连接
         </span>
         {p && (
           <>
@@ -842,6 +860,8 @@ function App() {
               <span>离线草稿</span>
             ) : current?.disconnected ? (
               <span>已断开</span>
+            ) : lostMysql.includes(p.id) ? (
+              <span>MySQL 已断开，执行时自动重连</span>
             ) : (
               gatewayLabel(p, profiles) && (
                 <span className="route-on">

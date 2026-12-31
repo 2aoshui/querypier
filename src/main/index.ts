@@ -46,7 +46,7 @@ function setup(win: BrowserWindow) {
   const store = new ProfileStore(dir, cipher)
   const commands = new CommandStore(dir, cipher)
   const groups = new Groups(dir)
-  const data = createWorker(dir)
+  const data = createWorker(dir, { onMysqlState: (id, online) => send({ id, mysqlOnline: online }) })
   const fileWorker = createFileWorker()
   const shells = new Map<string, SshSession>()
   function shell(id: string) {

@@ -10,6 +10,7 @@ import { makePlan, syncBatch } from './sqlSync'
 import { buildMysqlSsl, loadSslMaterials, resolveSslMode } from './tls'
 
 export interface SqlSession {
+  readonly mysql?: Pick<MySQL, 'prepareTask' | 'keepAlive' | 'onState'>
   tree(database?: string): Promise<DbObject[]>
   select(database: string): Promise<void>
   ensureReady(): Promise<void>
@@ -43,12 +44,19 @@ class Session implements SqlSession {
   private closed = false
   constructor(readonly db: Driver) {}
 
+  get mysql() {
+    return this.db.kind === 'mysql' ? this.db : undefined
+  }
+
   async run<T>(fn: (db: Driver) => Promise<T>) {
     if (this.closed) throw new Error('连接已关闭')
     if (this.busy) throw new Error('连接正在执行其他操作，请稍后重试')
     this.busy = true
     try {
       return await fn(this.db)
+    } catch (error) {
+      this.mysql?.checkError(error)
+      throw error
     } finally {
       this.busy = false
     }

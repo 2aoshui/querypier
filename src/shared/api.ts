@@ -127,6 +127,7 @@ export interface UpdateState {
 }
 export type ShellEvent = {
   id: string
+  mysqlOnline?: boolean
   termId?: string
   data?: string
   closed?: string

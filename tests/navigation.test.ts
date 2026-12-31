@@ -66,6 +66,28 @@ test('库表缓存 · 迟到的旧响应不能覆盖刷新结果，失败可以�
   await cache.load('a', 'db')
   assert.deepEqual(output, ['current', 'current'])
 })
+test('MySQL 重连使旧库表缓存过期，并保留触发重连的请求', async () => {
+  let calls = 0
+  const cache = new SchemaCache(
+    {
+      async objects() {
+        calls++
+        return [{ name: 'orders', type: 'table', columns: [] }]
+      },
+      async columns() {
+        throw Error('unused')
+      },
+    },
+    () => {},
+  )
+  await cache.load('id', 'old')
+  const pending = cache.get({ id: 'id', database: 'new' }, 'orders')
+  cache.expire('id')
+  assert.equal((await pending).name, 'orders')
+  await cache.load('id', 'new')
+  await cache.load('id', 'old')
+  assert.equal(calls, 3)
+})
 test('终端目录 · 标准提示符、中文和空格、OSC 7/633/1337、失败命令和非法路径', () => {
   assert.equal(promptPath('root@demo:/etc/nginx/conf.d# '), '/etc/nginx/conf.d')
   assert.equal(promptPath('dev@box:~/日志 文件$ '), '~/日志 文件')

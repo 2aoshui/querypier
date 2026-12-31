@@ -26,6 +26,7 @@ function targetId(target: DbTarget): string {
 export interface WorkerPoolOptions {
   workerPath?: string
   maxSqliteWorkers?: number
+  onMysqlState?: (id: string, online: boolean) => void
 }
 
 export function createWorker(dir: string, options: WorkerPoolOptions = {}) {
@@ -43,7 +44,12 @@ export function createWorker(dir: string, options: WorkerPoolOptions = {}) {
     let failure: Error | undefined
     const waiting = new Map<number, PendingCall>()
 
-    worker.on('message', ({ seq: id, result, error }) => {
+    worker.on('message', ({ seq: id, result, error, mysql }) => {
+      if (mysql) {
+        if (alive && !stopped && connectedProfiles.has(mysql.id))
+          options.onMysqlState?.(mysql.id, mysql.online)
+        return
+      }
       const job = waiting.get(id)
       waiting.delete(id)
       if (error !== undefined) job?.reject(Error(error))

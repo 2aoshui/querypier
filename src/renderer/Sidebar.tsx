@@ -193,6 +193,7 @@ interface Props extends ObjectProps {
   resize: React.ReactNode
   profiles: Profile[]
   online: string[]
+  lostMysql: string[]
   objects: Objects
   current?: Tab
   busy: string[]
@@ -215,6 +216,7 @@ export function Sidebar({
   readColumns,
   profiles,
   online,
+  lostMysql,
   objects,
   current,
   busy,
@@ -499,6 +501,7 @@ export function Sidebar({
                     children.map((p) => {
                       const id = p.id,
                         on = online.includes(id),
+                        lost = lostMysql.includes(id),
                         show = on && !folded.includes(id),
                         here = current?.profile.id === id
                       const openHint = !on ? '双击连接' : p.kind === 'ssh' ? '双击新开终端' : '双击打开'
@@ -558,7 +561,7 @@ export function Sidebar({
                             >
                               <div className="engine">
                                 <Engine kind={p.kind} />
-                                {on && <i />}
+                                {on && !lost && <i />}
                               </div>
                               <span>{p.name}</span>
                             </button>
@@ -566,7 +569,7 @@ export function Sidebar({
                               <LoaderCircle className="spin" />
                             ) : (
                               <>
-                                <small>{engines[p.kind].label}</small>
+                                <small>{lost ? '待重连' : engines[p.kind].label}</small>
                                 <div className="tree-actions">
                                   {on && p.kind === 'ssh' && (
                                     <button title="新开终端窗口" onClick={() => openNewTerminal(p)}>

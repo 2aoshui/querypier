@@ -278,11 +278,17 @@ const METADATA_TTL_MS = 30_000
 
 export class MySQL {
   readonly kind = 'mysql'
-  private readonly connection: Connection
+  private connection: Connection
   private readonly profile: Profile
   private readonly pipe?: string
   private readonly tlsOptions?: { ssl?: MysqlSslOptions; allowPublicKeyRetrieval?: boolean }
   private failure?: Error
+  private closed = false
+  private online = false
+  private checking?: Promise<void>
+  private interrupted?: (error: Error) => void
+  private transactionLost = false
+  onState?: (online: boolean) => void
   private dbKnown = false
   private serverUuid = ''
   private metadataCache = new Map<string, { table: Table; at: number }>()
@@ -298,12 +304,17 @@ export class MySQL {
     this.profile = profile
     this.pipe = pipe
     this.tlsOptions = tlsOptions
+    this.connection = this.createConnection()
+  }
+
+  private createConnection() {
+    const { profile, pipe, tlsOptions } = this
     const ssl = tlsOptions
       ? tlsOptions.ssl
       : profile.tls
         ? { rejectUnauthorized: true, verifyIdentity: true }
         : undefined
-    this.connection = createConnection({
+    const connection = createConnection({
       host: profile.host,
       stream: pipe ? connectPipe({ path: pipe }) : undefined,
       port: profile.port,
@@ -320,11 +331,46 @@ export class MySQL {
       flags: ['-LOCAL_FILES'],
       multipleStatements: false,
       connectTimeout: 10_000,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 10_000,
     })
-    this.connection.on('error', (error) => {
-      this.failure = error
-      this.invalidateMetadata()
+    connection.on('error', (error) => {
+      if (this.connection === connection) this.lost(error)
     })
+    return connection
+  }
+
+  // mysql2 updates this field from OK and result-set EOF packets, including
+  // implicit commits. COM_PING does not change it.
+  private inTransaction() {
+    const { serverStatus } = this.connection as Connection & { serverStatus: number }
+    return (serverStatus & 3) !== 2
+  }
+
+  private lost(error: Error) {
+    if (this.closed || this.failure) return
+    this.failure = error
+    this.invalidateDatabase()
+    this.serverUuid = ''
+    if (this.online) {
+      this.transactionLost ||= this.inTransaction()
+      this.online = false
+      this.onState?.(false)
+    }
+    // mysql2 can emit a fatal error only on the connection for streaming queries.
+    this.interrupted?.(error)
+  }
+
+  // Promise-based commands can receive a fatal error without a connection event.
+  checkError(error: unknown) {
+    if (
+      error instanceof Error &&
+      ((error as { fatal?: boolean }).fatal ||
+        this.connection.state === 'error' ||
+        this.connection.state === 'disconnected')
+    ) {
+      this.lost(error)
+    }
   }
 
   invalidateMetadata(schema?: string, table?: string) {
@@ -347,8 +393,67 @@ export class MySQL {
     this.metadataCache.clear()
   }
 
+  private async ping(timeout: number) {
+    let timer: NodeJS.Timeout | undefined
+    const connection = this.connection
+    try {
+      await Promise.race([
+        connection.promise().ping(),
+        new Promise<never>((_, reject) => {
+          this.interrupted = reject
+          timer = setTimeout(() => reject(Error('MySQL 连接检测超时')), timeout)
+        }),
+      ])
+      if (this.closed) throw Error('连接已关闭')
+      if (this.failure) throw this.failure
+    } catch (e) {
+      this.lost(e as Error)
+      connection.destroy()
+      throw e
+    } finally {
+      clearTimeout(timer)
+      this.interrupted = undefined
+    }
+  }
+
   async connect() {
-    await this.connection.promise().ping()
+    await this.ping(10_000)
+    this.online = true
+  }
+
+  private probe() {
+    // A task arriving during an idle heartbeat must wait for that same ping.
+    return (this.checking ??= this.ping(5_000).finally(() => {
+      this.checking = undefined
+    }))
+  }
+
+  keepAlive() {
+    // Do not prolong idle transactions (and their locks).
+    if (this.online && !this.closed && !this.inTransaction()) void this.probe().catch(() => {})
+  }
+
+  // Called once under the worker's task lock, before USE or any user statement.
+  // Never replace a connection inside a script, transaction, import or sync.
+  async prepareTask(userSqlOrWrite: boolean, signal: AbortSignal) {
+    if (this.checking || this.online) await this.probe().catch(() => {})
+    if (this.closed || signal.aborted) throw Error('任务已取消')
+    if (this.failure) {
+      this.connection.destroy()
+      try {
+        this.connection = this.createConnection()
+        this.failure = undefined
+        await this.connect()
+      } catch (e) {
+        throw Error('MySQL 自动重连失败，本次操作未执行 · ' + (e as Error).message)
+      }
+      this.onState?.(true)
+    }
+    if (signal.aborted) throw Error('任务已取消')
+    if (this.transactionLost && userSqlOrWrite) {
+      this.transactionLost = false
+      throw Error('MySQL 已重连，原事务或手动提交状态已丢失。本次操作未执行，请核对数据后重新开始事务。')
+    }
   }
 
   async cancelQuery(): Promise<boolean> {
@@ -382,10 +487,15 @@ export class MySQL {
   async *scan(sql: string) {
     if (this.failure) throw this.failure
     const stream = this.connection.query({ sql, rowsAsArray: true }).stream({ highWaterMark: 128 })
-    for await (const row of stream) yield (row as unknown[]).map(asCell)
+    this.interrupted = (error) => stream.destroy(error)
+    try {
+      for await (const row of stream) yield (row as unknown[]).map(asCell)
+    } finally {
+      this.interrupted = undefined
+    }
   }
   query(sql: string, forSync = false, signal?: AbortSignal): Promise<Grid> {
-    if (this.failure) return Promise.reject(this.failure)
+    if (this.failure) return Promise.reject(Error('MySQL 连接已断开，本条语句未执行'))
     if (signal?.aborted) return Promise.reject(new Error('任务已取消'))
     const out = result(forSync ? MAX_ROWS : DISPLAY_ROWS, forSync)
     return new Promise((resolve, reject) => {
@@ -395,6 +505,7 @@ export class MySQL {
       const done = (fn: () => void) => {
         if (settled) return
         settled = true
+        this.interrupted = undefined
         signal?.removeEventListener('abort', onAbort)
         fn()
       }
@@ -403,6 +514,10 @@ export class MySQL {
         // request settles, even if the original query finishes in the meantime.
         const finish = () => done(() => reject(new Error('任务已取消')))
         void this.cancelQuery().then(finish, finish)
+      }
+      this.interrupted = (error) => {
+        if (!signal?.aborted)
+          done(() => reject(Error('MySQL 连接中断，本条执行结果未确认，请核对数据 · ' + error.message)))
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       const q = this.connection.query({ sql, rowsAsArray: true, timeout: 60_000 })
@@ -418,6 +533,8 @@ export class MySQL {
         else if (!sets) out.grid.affected = row.affectedRows
       })
       q.on('error', (error) => {
+        if (settled) return
+        this.checkError(error)
         if (!signal?.aborted) done(() => reject(error))
       })
       q.on('end', () => {
@@ -601,6 +718,9 @@ export class MySQL {
   }
 
   async close() {
+    this.closed = true
+    this.online = false
+    this.interrupted?.(Error('连接已关闭'))
     this.metadataCache.clear()
     this.dbKnown = false
     this.connection.destroy()
